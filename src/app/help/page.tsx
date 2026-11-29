@@ -15,7 +15,7 @@ export default function HelpPage() {
         </h1>
         <p className="mt-2 max-w-2xl text-sm text-[var(--ny-text-secondary)]">
           Plain-language guidance on eligibility verification, privacy, uploaded
-          documents, Type A/B application submission, and Copilot setup.
+          documents, Type A/B application submission, and NAYORA AI Copilot.
         </p>
       </div>
 

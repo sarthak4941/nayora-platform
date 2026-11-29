@@ -140,10 +140,10 @@ export default function HowItWorksPage() {
         <div className="nayora-panel rounded-2xl p-6">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--ny-accent-text)]">
             <Sparkles className="h-4 w-4" />
-            <span>Role of AI Opportunity Copilot</span>
+            <span>Role of NAYORA AI Copilot</span>
           </div>
           <p className="mt-3 text-sm leading-relaxed text-[var(--ny-text-secondary)]">
-            Copilot answers general platform questions, decodes terms like
+            NAYORA AI Copilot answers general platform questions, decodes terms like
             Bonafide Certificate or NOC, suggests missing profile fields, and
             helps draft authentic application statements.
           </p>

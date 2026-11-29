@@ -364,8 +364,17 @@ function initSchema(db: SqliteDatabase) {
   ensureColumn(db, "opportunities", "admin_locked", "INTEGER NOT NULL DEFAULT 0");
 
   ensureColumn(db, "users", "role", "TEXT NOT NULL DEFAULT 'student'");
+  ensureColumn(db, "users", "phone", "TEXT");
+  ensureColumn(db, "users", "email_verified_at", "TEXT");
+  ensureColumn(db, "users", "phone_verified_at", "TEXT");
   ensureColumn(db, "student_profiles", "phone", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "student_profiles", "profile_confirmed_at", "TEXT");
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_unique
+    ON users(phone)
+    WHERE phone IS NOT NULL AND phone != '';
+  `);
 }
 
 function seedDatabase(db: SqliteDatabase) {
@@ -972,6 +981,26 @@ function initExtendedSchema(db: SqliteDatabase) {
     CREATE INDEX IF NOT EXISTS idx_candidates_status ON opportunity_candidates(verification_status);
     CREATE INDEX IF NOT EXISTS idx_candidates_ext ON opportunity_candidates(external_key);
     CREATE INDEX IF NOT EXISTS idx_notif_user ON in_app_notifications(user_id);
+
+    CREATE TABLE IF NOT EXISTS auth_otp_challenges (
+      id TEXT PRIMARY KEY,
+      channel TEXT NOT NULL,
+      intent TEXT NOT NULL,
+      destination TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      salt TEXT NOT NULL,
+      pending_display_name TEXT NOT NULL DEFAULT '',
+      pending_email TEXT NOT NULL DEFAULT '',
+      provider_sid TEXT NOT NULL DEFAULT '',
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      expires_at TEXT NOT NULL,
+      resend_available_at TEXT NOT NULL,
+      consumed_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_otp_lookup ON auth_otp_challenges(channel, destination, created_at);
   `);
 
   const now = new Date().toISOString();
@@ -1058,6 +1087,7 @@ export function getManagedDatabaseConfig(): {
   adminAccessKeyConfigured: boolean;
   cronSecretConfigured: boolean;
   emailProviderConfigured: boolean;
+  smsProviderConfigured: boolean;
 } {
   return {
     tursoConfigured: Boolean(
@@ -1069,6 +1099,12 @@ export function getManagedDatabaseConfig(): {
     adminAccessKeyConfigured: Boolean(process.env.ADMIN_ACCESS_KEY?.trim()),
     cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
     emailProviderConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+    smsProviderConfigured: Boolean(
+      process.env.TWILIO_ACCOUNT_SID?.trim() &&
+        process.env.TWILIO_AUTH_TOKEN?.trim() &&
+        (process.env.TWILIO_VERIFY_SERVICE_SID?.trim() ||
+          process.env.TWILIO_FROM_NUMBER?.trim())
+    ),
   };
 }
 

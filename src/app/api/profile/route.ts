@@ -1,12 +1,6 @@
 import { NextResponse } from "next/server";
+import { getSessionUser } from "@/lib/auth";
 import {
-  getSessionCookieOptions,
-  getSessionUser,
-  SESSION_COOKIE_NAME,
-  signSessionToken,
-} from "@/lib/auth";
-import {
-  createUserAccount,
   getProfileByUserId,
   upsertProfile,
 } from "@/lib/repository";
@@ -41,8 +35,6 @@ const VALID_CATEGORIES: OpportunityCategory[] = [
   "skill_development",
 ];
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-
 export async function GET() {
   const user = await getSessionUser();
   if (!user) {
@@ -57,6 +49,16 @@ export async function GET() {
 
 export async function PUT(request: Request) {
   try {
+    const user = await getSessionUser();
+    if (!user) {
+      return NextResponse.json(
+        {
+          error: "Authentication required. Please sign in before updating your profile.",
+        },
+        { status: 401 }
+      );
+    }
+
     const body = (await request.json()) as Record<string, unknown>;
 
     const fullName = String(body.fullName ?? "").trim();
@@ -194,45 +196,6 @@ export async function PUT(request: Request) {
       return null;
     };
 
-    let user = await getSessionUser();
-    let createdNewAccount = false;
-
-    if (!user) {
-      // Allow onboarding to register a real email + password account atomically
-      const regEmail = String(body.accountEmail ?? "").trim().toLowerCase();
-      const regPass = String(body.accountPassword ?? "");
-      if (!regEmail || !EMAIL_RE.test(regEmail)) {
-        return NextResponse.json(
-          {
-            error:
-              "Please sign in or enter a valid email and password (8+ chars) to save your profile.",
-          },
-          { status: 401 }
-        );
-      }
-      if (regPass.length < 8) {
-        return NextResponse.json(
-          { error: "Password must be at least 8 characters long." },
-          { status: 400 }
-        );
-      }
-      try {
-        user = createUserAccount(regEmail, regPass, fullName);
-        createdNewAccount = true;
-      } catch (err) {
-        if (err instanceof Error && err.message === "EMAIL_EXISTS") {
-          return NextResponse.json(
-            {
-              error:
-                "That email is already registered. Please sign in first, then update your profile.",
-            },
-            { status: 409 }
-          );
-        }
-        throw err;
-      }
-    }
-
     const profile = upsertProfile(user.id, {
       fullName,
       phone,
@@ -263,21 +226,11 @@ export async function PUT(request: Request) {
 
     await pushUserWorkspaceToTurso(user.id);
 
-    const response = NextResponse.json({
+    return NextResponse.json({
       ok: true,
       user,
       profile,
     });
-
-    if (createdNewAccount) {
-      response.cookies.set(
-        SESSION_COOKIE_NAME,
-        signSessionToken(user.id),
-        getSessionCookieOptions(request)
-      );
-    }
-
-    return response;
   } catch (err) {
     return NextResponse.json(
       {

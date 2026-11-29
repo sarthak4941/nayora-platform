@@ -24,8 +24,11 @@ export function mapUserRow(row: Record<string, unknown>): UserAccount {
   return {
     id: String(row.id),
     email,
+    phone: row.phone ? String(row.phone) : null,
     displayName: String(row.display_name),
     isDemo: Number(row.is_demo) === 1,
+    emailVerified: Boolean(row.email_verified_at),
+    phoneVerified: Boolean(row.phone_verified_at),
     role: dbRole === "admin" || isEmailInAdminAllowlist(email) ? "admin" : "student",
     createdAt: String(row.created_at),
   };
@@ -40,7 +43,7 @@ export async function getSessionUser(): Promise<UserAccount | null> {
   const db = getDb();
   let row = db
     .prepare(
-      `SELECT id, email, display_name, is_demo, role, created_at FROM users WHERE id = ?`
+      `SELECT id, email, phone, display_name, is_demo, email_verified_at, phone_verified_at, role, created_at FROM users WHERE id = ?`
     )
     .get(userId);
   if (!row) {
@@ -48,7 +51,7 @@ export async function getSessionUser(): Promise<UserAccount | null> {
     if (pulled.found) {
       row = db
         .prepare(
-          `SELECT id, email, display_name, is_demo, role, created_at FROM users WHERE id = ?`
+          `SELECT id, email, phone, display_name, is_demo, email_verified_at, phone_verified_at, role, created_at FROM users WHERE id = ?`
         )
         .get(userId);
     }

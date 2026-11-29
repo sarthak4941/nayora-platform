@@ -90,6 +90,15 @@ import {
 } from "../src/lib/turso.ts";
 import { decryptPrivateBuffer, encryptPrivateBuffer } from "../src/lib/storage.ts";
 import {
+  clearOtpRateLimitsForTests,
+  requestEmailOtp,
+  requestSmsOtp,
+  validateEmailAddress,
+  validateMobileNumber,
+  verifyOtpChallenge,
+} from "../src/lib/otp-auth.ts";
+import { streamOpportunityCopilot } from "../src/lib/copilot.ts";
+import {
   DEMO_ACCOUNT_CREDENTIALS,
   SEED_OPPORTUNITIES,
 } from "../src/lib/seed-data.ts";
@@ -875,5 +884,205 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
     assert.equal(pullUnset.configured, false);
     const pushUnset = await pushCatalogAndLogsToTurso();
     assert.equal(pushUnset.configured, false);
+  });
+
+  it("enforces OTP format checks, missing-provider honesty, hashed storage, cooldown, lockout, and user isolation", async () => {
+    assert.equal(validateEmailAddress("invalid").ok, false);
+    assert.equal(validateEmailAddress(DEMO_ACCOUNT_CREDENTIALS.email).ok, false);
+    assert.equal(validateEmailAddress("Riya.Patel@college.edu").ok, true);
+    assert.equal(validateMobileNumber("9876543210").ok, false);
+    assert.equal(validateMobileNumber("+911234567890").ok, false);
+    assert.equal(validateMobileNumber("+91 98765 43210").ok, true);
+
+    const savedResend = process.env.RESEND_API_KEY;
+    const savedSid = process.env.TWILIO_ACCOUNT_SID;
+    const savedToken = process.env.TWILIO_AUTH_TOKEN;
+    const savedVerifySid = process.env.TWILIO_VERIFY_SERVICE_SID;
+    const savedFrom = process.env.TWILIO_FROM_NUMBER;
+    const savedFetch = globalThis.fetch;
+
+    delete process.env.RESEND_API_KEY;
+    delete process.env.TWILIO_ACCOUNT_SID;
+    delete process.env.TWILIO_AUTH_TOKEN;
+    delete process.env.TWILIO_VERIFY_SERVICE_SID;
+    delete process.env.TWILIO_FROM_NUMBER;
+    clearOtpRateLimitsForTests();
+
+    try {
+      const noEmailProv = await requestEmailOtp({
+        email: "newstudent@college.edu",
+        intent: "register",
+        displayName: "Riya Patel",
+      });
+      assert.equal(noEmailProv.ok, false);
+      assert.equal(noEmailProv.httpStatus, 503);
+      assert.equal(noEmailProv.missingCredentials, true);
+
+      const noSmsProv = await requestSmsOtp({
+        phone: "+919876543210",
+        intent: "register",
+        displayName: "Riya Patel",
+      });
+      assert.equal(noSmsProv.ok, false);
+      assert.equal(noSmsProv.httpStatus, 503);
+      assert.equal(noSmsProv.missingCredentials, true);
+
+      // Test full hashed OTP lifecycle + provider payload dispatch using mocked fetch
+      let capturedEmailCode = "";
+      let capturedSmsCode = "";
+      process.env.RESEND_API_KEY = "re_test_key";
+      process.env.TWILIO_ACCOUNT_SID = "AC_test_sid";
+      process.env.TWILIO_AUTH_TOKEN = "twilio_test_token";
+      process.env.TWILIO_FROM_NUMBER = "+15005550006";
+
+      globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
+        const url = String(input);
+        const rawBody = typeof init?.body === "string" ? init.body : "";
+        if (url.includes("api.resend.com/emails")) {
+          const m = rawBody.match(/\b(\d{6})\b/);
+          if (m) capturedEmailCode = m[1];
+          return new Response(JSON.stringify({ id: "email-mock-1" }), { status: 200 });
+        }
+        if (url.includes("api.twilio.com")) {
+          const m = decodeURIComponent(rawBody).match(/\b(\d{6})\b/);
+          if (m) capturedSmsCode = m[1];
+          return new Response(JSON.stringify({ sid: "SM_mock_1" }), { status: 201 });
+        }
+        throw new Error(`Unexpected fetch in OTP test: ${url}`);
+      }) as typeof fetch;
+
+      const sentEmail = await requestEmailOtp({
+        email: "riya.otp@college.edu",
+        intent: "register",
+        displayName: "Riya Patel",
+        clientIp: "10.0.0.1",
+      });
+      assert.equal(sentEmail.ok, true);
+      assert.ok(sentEmail.challengeId);
+      assert.match(capturedEmailCode, /^\d{6}$/);
+
+      // Plaintext OTP must never exist in SQLite storage
+      const db = getDb();
+      const storedRow = db
+        .prepare(`SELECT code_hash, destination FROM auth_otp_challenges WHERE id = ?`)
+        .get(sentEmail.challengeId!) as { code_hash: string; destination: string };
+      assert.notEqual(storedRow.code_hash, capturedEmailCode);
+      assert.equal(storedRow.code_hash.length, 64);
+
+      // Cooldown blocks immediate resend
+      const cooldownHit = await requestEmailOtp({
+        email: "riya.otp@college.edu",
+        intent: "register",
+        displayName: "Riya Patel",
+        clientIp: "10.0.0.1",
+      });
+      assert.equal(cooldownHit.ok, false);
+      assert.equal(cooldownHit.httpStatus, 429);
+
+      // Wrong OTP increments attempts; 5 failed attempts locks challenge
+      for (let i = 0; i < 4; i++) {
+        const wrong = await verifyOtpChallenge({
+          challengeId: sentEmail.challengeId!,
+          channel: "email",
+          destination: "riya.otp@college.edu",
+          code: "000000",
+        });
+        assert.equal(wrong.ok, false);
+        assert.equal(wrong.httpStatus, 401);
+      }
+      const fifthWrong = await verifyOtpChallenge({
+        challengeId: sentEmail.challengeId!,
+        channel: "email",
+        destination: "riya.otp@college.edu",
+        code: "000000",
+      });
+      assert.equal(fifthWrong.ok, false);
+      assert.equal(fifthWrong.httpStatus, 401);
+
+      const lockedAttempt = await verifyOtpChallenge({
+        challengeId: sentEmail.challengeId!,
+        channel: "email",
+        destination: "riya.otp@college.edu",
+        code: capturedEmailCode,
+      });
+      assert.equal(lockedAttempt.ok, false);
+      assert.equal(lockedAttempt.httpStatus, 429);
+
+      // New challenge via Mobile SMS OTP succeeds, creates isolated user, blocks duplicates & replay
+      const sentSms = await requestSmsOtp({
+        phone: "+91 98765 43210",
+        intent: "register",
+        displayName: "Riya Mobile",
+        clientIp: "10.0.0.2",
+      });
+      assert.equal(sentSms.ok, true);
+      assert.match(capturedSmsCode, /^\d{6}$/);
+
+      const verifiedSms = await verifyOtpChallenge({
+        challengeId: sentSms.challengeId!,
+        channel: "sms",
+        destination: "+919876543210",
+        code: capturedSmsCode,
+      });
+      assert.equal(verifiedSms.ok, true);
+      assert.equal(verifiedSms.isNewAccount, true);
+      assert.equal(verifiedSms.user?.isDemo, false);
+      assert.equal(verifiedSms.user?.phone, "+919876543210");
+      assert.equal(verifiedSms.user?.phoneVerified, true);
+      assert.equal(verifiedSms.profile, null);
+      assert.equal(listSavedOpportunities(verifiedSms.user!.id).length, 0);
+      assert.equal(listApplications(verifiedSms.user!.id).length, 0);
+
+      // Single-use replay fails
+      const replay = await verifyOtpChallenge({
+        challengeId: sentSms.challengeId!,
+        channel: "sms",
+        destination: "+919876543210",
+        code: capturedSmsCode,
+      });
+      assert.equal(replay.ok, false);
+      assert.equal(replay.httpStatus, 400);
+
+      // Duplicate mobile registration blocked cleanly
+      const dupSms = await requestSmsOtp({
+        phone: "+919876543210",
+        intent: "register",
+        displayName: "Duplicate Student",
+        clientIp: "10.0.0.3",
+      });
+      assert.equal(dupSms.ok, false);
+      assert.equal(dupSms.httpStatus, 409);
+
+      // Stream backend without key emits clean branded error without technical leak
+      const savedGem = process.env.GEMINI_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      try {
+        const streamErr = await streamOpportunityCopilot({
+          actionType: "custom_question",
+          message: "Help me apply",
+          profile: null,
+          opportunity: null,
+          evaluation: null,
+          onChunk: () => {},
+        });
+        assert.equal(streamErr.httpStatus, 503);
+        assert.doesNotMatch(streamErr.error || "", /gemini|api[_ ]?key|\.env/i);
+      } finally {
+        if (savedGem !== undefined) process.env.GEMINI_API_KEY = savedGem;
+      }
+    } finally {
+      globalThis.fetch = savedFetch;
+      clearOtpRateLimitsForTests();
+      if (savedResend === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = savedResend;
+      if (savedSid === undefined) delete process.env.TWILIO_ACCOUNT_SID;
+      else process.env.TWILIO_ACCOUNT_SID = savedSid;
+      if (savedToken === undefined) delete process.env.TWILIO_AUTH_TOKEN;
+      else process.env.TWILIO_AUTH_TOKEN = savedToken;
+      if (savedVerifySid === undefined) delete process.env.TWILIO_VERIFY_SERVICE_SID;
+      else process.env.TWILIO_VERIFY_SERVICE_SID = savedVerifySid;
+      if (savedFrom === undefined) delete process.env.TWILIO_FROM_NUMBER;
+      else process.env.TWILIO_FROM_NUMBER = savedFrom;
+    }
   });
 });

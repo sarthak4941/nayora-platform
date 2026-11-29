@@ -112,7 +112,9 @@ export function StudentProfileForm({
   const [fullName, setFullName] = useState(
     initialProfile?.fullName || user?.displayName || ""
   );
-  const [phone, setPhone] = useState(initialProfile?.phone || "");
+  const [phone, setPhone] = useState(
+    initialProfile?.phone || user?.phone || ""
+  );
   const [educationLevel, setEducationLevel] = useState<EducationLevel | "">(
     initialProfile?.educationLevel || ""
   );

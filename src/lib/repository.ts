@@ -424,6 +424,144 @@ export function upsertProfile(
   return saved;
 }
 
+export function getUserByEmail(email: string): UserAccount | null {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT * FROM users WHERE LOWER(email) = LOWER(?)`)
+    .get(email.trim().toLowerCase());
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    phone: row.phone ? String(row.phone) : null,
+    displayName: String(row.display_name),
+    isDemo: Number(row.is_demo) === 1,
+    emailVerified: Boolean(row.email_verified_at),
+    phoneVerified: Boolean(row.phone_verified_at),
+    role: row.role === "admin" ? "admin" : "student",
+    createdAt: String(row.created_at),
+  };
+}
+
+export function getUserByPhone(phone: string): UserAccount | null {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT * FROM users WHERE phone = ?`)
+    .get(phone.trim());
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    phone: row.phone ? String(row.phone) : null,
+    displayName: String(row.display_name),
+    isDemo: Number(row.is_demo) === 1,
+    emailVerified: Boolean(row.email_verified_at),
+    phoneVerified: Boolean(row.phone_verified_at),
+    role: row.role === "admin" ? "admin" : "student",
+    createdAt: String(row.created_at),
+  };
+}
+
+export function createVerifiedOtpUser(params: {
+  email?: string | null;
+  phone?: string | null;
+  displayName: string;
+  verifiedChannel: "email" | "sms";
+}): UserAccount {
+  const db = getDb();
+  const normalizedPhone = params.phone?.trim() || null;
+  const rawEmail = params.email?.trim().toLowerCase() || "";
+  const synthesizedEmail = normalizedPhone
+    ? `mobile.${normalizedPhone.replace(/^\+/, "")}@phone.nayora.local`
+    : "";
+  const normalizedEmail = rawEmail || synthesizedEmail;
+
+  if (!normalizedEmail) {
+    throw new Error("CONTACT_REQUIRED");
+  }
+
+  const existingByEmail = db
+    .prepare(`SELECT id FROM users WHERE LOWER(email) = LOWER(?)`)
+    .get(normalizedEmail);
+  if (existingByEmail) {
+    throw new Error("EMAIL_EXISTS");
+  }
+
+  if (normalizedPhone) {
+    const existingByPhone = db
+      .prepare(`SELECT id FROM users WHERE phone = ?`)
+      .get(normalizedPhone);
+    if (existingByPhone) {
+      throw new Error("PHONE_EXISTS");
+    }
+  }
+
+  const id = `user-${crypto.randomUUID()}`;
+  const now = new Date().toISOString();
+  const cleanName =
+    params.displayName.trim() ||
+    (rawEmail ? rawEmail.split("@")[0] : normalizedPhone || "Student");
+  const emailVerifiedAt = params.verifiedChannel === "email" ? now : null;
+  const phoneVerifiedAt = params.verifiedChannel === "sms" ? now : null;
+  const fallbackSecretPass = crypto.randomBytes(24).toString("hex");
+
+  db.prepare(
+    `INSERT INTO users (id, email, phone, password_hash, display_name, is_demo, email_verified_at, phone_verified_at, created_at)
+     VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`
+  ).run(
+    id,
+    normalizedEmail,
+    normalizedPhone,
+    hashPasswordSync(fallbackSecretPass),
+    cleanName,
+    emailVerifiedAt,
+    phoneVerifiedAt,
+    now
+  );
+
+  return {
+    id,
+    email: normalizedEmail,
+    phone: normalizedPhone,
+    displayName: cleanName,
+    isDemo: false,
+    emailVerified: Boolean(emailVerifiedAt),
+    phoneVerified: Boolean(phoneVerifiedAt),
+    role: "student",
+    createdAt: now,
+  };
+}
+
+export function markUserOtpVerified(
+  userId: string,
+  channel: "email" | "sms"
+): UserAccount | null {
+  const db = getDb();
+  const now = new Date().toISOString();
+  if (channel === "email") {
+    db.prepare(
+      `UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?`
+    ).run(now, userId);
+  } else {
+    db.prepare(
+      `UPDATE users SET phone_verified_at = COALESCE(phone_verified_at, ?) WHERE id = ?`
+    ).run(now, userId);
+  }
+  const row = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    email: String(row.email),
+    phone: row.phone ? String(row.phone) : null,
+    displayName: String(row.display_name),
+    isDemo: Number(row.is_demo) === 1,
+    emailVerified: Boolean(row.email_verified_at),
+    phoneVerified: Boolean(row.phone_verified_at),
+    role: row.role === "admin" ? "admin" : "student",
+    createdAt: String(row.created_at),
+  };
+}
+
 export function createUserAccount(
   email: string,
   password: string,
@@ -454,8 +592,11 @@ export function createUserAccount(
   return {
     id,
     email: normalizedEmail,
+    phone: null,
     displayName: displayName.trim() || normalizedEmail.split("@")[0],
     isDemo: false,
+    emailVerified: false,
+    phoneVerified: false,
     role: "student",
     createdAt: now,
   };
@@ -487,8 +628,11 @@ export function authenticateUser(
   return {
     id: String(row.id),
     email: String(row.email),
+    phone: row.phone ? String(row.phone) : null,
     displayName: String(row.display_name),
     isDemo: Number(row.is_demo) === 1,
+    emailVerified: Boolean(row.email_verified_at),
+    phoneVerified: Boolean(row.phone_verified_at),
     role: row.role === "admin" ? "admin" : "student",
     createdAt: String(row.created_at),
   };
@@ -505,8 +649,11 @@ export function getDemoUserAccount(): UserAccount {
   return {
     id: String(row.id),
     email: String(row.email),
+    phone: row.phone ? String(row.phone) : null,
     displayName: String(row.display_name),
     isDemo: Number(row.is_demo) === 1,
+    emailVerified: Boolean(row.email_verified_at),
+    phoneVerified: Boolean(row.phone_verified_at),
     role: row.role === "admin" ? "admin" : "student",
     createdAt: String(row.created_at),
   };

@@ -139,7 +139,7 @@ const WHY_NAYORA_FEATURES = [
     icon: ClipboardCheck,
   },
   {
-    title: "AI Opportunity Copilot",
+    title: "NAYORA AI Copilot",
     tag: "Context-Aware Guide",
     description:
       "Ask general NAYORA questions, decode terms like Domicile or DBT, and draft authentic starter responses.",

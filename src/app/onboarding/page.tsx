@@ -1,5 +1,6 @@
 import React from "react";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { ArrowRight, ShieldCheck } from "lucide-react";
 import { getSessionUser } from "@/lib/auth";
 import { getProfileByUserId } from "@/lib/repository";
@@ -9,7 +10,10 @@ export const dynamic = "force-dynamic";
 
 export default async function OnboardingPage() {
   const user = await getSessionUser();
-  const profile = user ? getProfileByUserId(user.id) : null;
+  if (!user) {
+    redirect("/auth?mode=register&next=/onboarding");
+  }
+  const profile = getProfileByUserId(user.id);
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-12 sm:px-6 lg:px-8">

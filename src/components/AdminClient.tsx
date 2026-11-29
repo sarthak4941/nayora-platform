@@ -49,6 +49,7 @@ interface AdminHealthPayload {
     adminAccessKeyConfigured: boolean;
     cronSecretConfigured: boolean;
     emailProviderConfigured: boolean;
+    smsProviderConfigured?: boolean;
   };
   geminiConfigured: boolean;
 }
@@ -1292,7 +1293,12 @@ export function AdminClient({
                 {
                   name: "RESEND_API_KEY",
                   ok: health.managedConfig.emailProviderConfigured,
-                  desc: "Consent-based student email notifications",
+                  desc: "Live Email OTP & student email notifications",
+                },
+                {
+                  name: "TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN + TWILIO_VERIFY_SERVICE_SID / TWILIO_FROM_NUMBER",
+                  ok: Boolean(health.managedConfig.smsProviderConfigured),
+                  desc: "Live Mobile SMS OTP authentication",
                 },
               ].map((item) => (
                 <li

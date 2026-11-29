@@ -199,7 +199,7 @@ export default async function OpportunityDetailPage({
               className="inline-flex items-center gap-2 rounded-xl border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] px-4 py-2 text-xs font-semibold text-[var(--ny-accent-text)] hover:opacity-90"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span>Ask AI Copilot</span>
+              <span>Ask NAYORA AI Copilot</span>
             </Link>
           </div>
         </div>

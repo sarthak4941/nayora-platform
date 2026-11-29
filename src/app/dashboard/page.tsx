@@ -203,7 +203,7 @@ export default async function DashboardPage() {
               className="nayora-btn-secondary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold sm:text-sm"
             >
               <Sparkles className="h-4 w-4 text-[var(--ny-gold-text)]" />
-              <span>Ask AI Copilot</span>
+              <span>Ask NAYORA AI Copilot</span>
             </Link>
           </div>
         </div>

@@ -21,8 +21,8 @@ const FAQS = [
     a: "No. NAYORA does not ask for Aadhaar by default. Annual family income is strictly optional and only needed when you wish to verify income-capped schemes. Uploaded documents require your explicit consent checkbox and are stored privately per user account.",
   },
   {
-    q: "Why does AI Copilot say 'Simulated Fallback Mode' right now?",
-    a: "When GEMINI_API_KEY (or GOOGLE_API_KEY) or OPENAI_API_KEY is not set in server environment variables (.env.local), NAYORA safely runs deterministic structured fallback guidance so Copilot stays helpful without fake claims. Adding a server key activates live streaming AI automatically.",
+    q: "How does NAYORA AI Copilot keep answers reliable?",
+    a: "NAYORA AI Copilot reads your profile, Vault checklist readiness, and verified opportunity catalog strictly to explain rules, deadlines, and preparation steps — never inventing fake scholarships or overriding deterministic eligibility decisions.",
   },
 ];
 

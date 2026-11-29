@@ -1,5 +1,6 @@
 import React from "react";
 import { getSessionUser } from "@/lib/auth";
+import { getOtpProviderStatus } from "@/lib/otp-auth";
 import { AuthPageClient } from "@/components/AuthPageClient";
 
 export const dynamic = "force-dynamic";
@@ -15,6 +16,7 @@ export default async function AuthPage({
     typeof params.next === "string" ? params.next : "/dashboard";
 
   const user = await getSessionUser();
+  const otpProviders = getOtpProviderStatus();
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-12 sm:px-6 lg:px-8">
@@ -22,7 +24,15 @@ export default async function AuthPage({
         initialMode={modeParam}
         nextPath={nextPath}
         isAuthenticated={Boolean(user)}
-        currentUserEmail={user?.email}
+        currentUserContact={
+          user
+            ? user.email.endsWith("@phone.nayora.local") && user.phone
+              ? user.phone
+              : user.email
+            : undefined
+        }
+        emailOtpAvailable={otpProviders.emailConfigured}
+        smsOtpAvailable={otpProviders.smsConfigured}
       />
     </div>
   );

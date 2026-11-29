@@ -51,7 +51,7 @@ export function Navbar() {
       icon: ClipboardCheck,
       badge: applicationCount,
     },
-    { href: "/copilot", label: "Copilot", icon: MessageSquareText },
+    { href: "/copilot", label: "AI Copilot", icon: MessageSquareText },
     { href: "/profile", label: "My Profile", icon: UserCircle2 },
   ];
 
@@ -191,7 +191,7 @@ export function Navbar() {
                 <span>Sign In</span>
               </Link>
               <Link
-                href="/onboarding"
+                href="/auth?mode=register&next=/onboarding"
                 className="nayora-btn-primary inline-flex items-center rounded-xl px-3.5 py-1.5 text-xs"
               >
                 Get Started

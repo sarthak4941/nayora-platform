@@ -199,7 +199,8 @@ function buildSystemContext(
       studentSummary?.preferredLanguage === "hi"
         ? " Note: Student preference is set to Hindi/bilingual explanations where helpful."
         : ""
-    }`,
+    }
+6. Clarity & formatting: Get straight to the answer without unnecessary boilerplate greetings. Break long replies into clear \`###\` headings, crisp bullet lists, and clean Markdown tables where comparing programs or requirements. Keep wording simple, never mention underlying AI provider or model names, and keep Markdown links standalone (not wrapped inside \`**...**\`).`,
   ];
 
   if (profile) {
@@ -736,6 +737,135 @@ function classifyGeminiError(err: unknown): {
   return { kind: "other", status };
 }
 
+function buildGeminiContents(
+  history: CopilotTurnInput[],
+  effectivePrompt: string
+) {
+  return [
+    ...history
+      .filter((turn) => turn.content && turn.content.trim().length > 0)
+      .slice(-10)
+      .map((turn) => ({
+        role: turn.role === "assistant" ? ("model" as const) : ("user" as const),
+        parts: [{ text: turn.content.trim().slice(0, 1500) }],
+      })),
+    { role: "user" as const, parts: [{ text: effectivePrompt }] },
+  ];
+}
+
+function buildGroundingSources(params: {
+  text: string;
+  opportunity: Opportunity | null;
+  catalogSummary?: CopilotCatalogItemSummary[];
+  groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+}): CopilotGroundingSource[] {
+  const { text, opportunity, catalogSummary, groundingChunks } = params;
+  const groundingSources: CopilotGroundingSource[] = [];
+  const seenUrls = new Set<string>();
+
+  if (opportunity) {
+    seenUrls.add(opportunity.officialUrl);
+    groundingSources.push({
+      title: opportunity.title,
+      url: opportunity.officialUrl,
+      sourceName: opportunity.sourceName,
+      lastVerifiedAt: opportunity.lastVerifiedAt,
+    });
+  } else if (catalogSummary && catalogSummary.length > 0) {
+    for (const item of catalogSummary) {
+      if (groundingSources.length >= 4) break;
+      if (
+        item.officialUrl &&
+        !seenUrls.has(item.officialUrl) &&
+        (text.toLowerCase().includes(item.title.toLowerCase().slice(0, 18)) ||
+          item.eligibilityVerdict === "eligible")
+      ) {
+        seenUrls.add(item.officialUrl);
+        groundingSources.push({
+          title: item.title,
+          url: `/opportunities/${item.slug}`,
+          sourceName: item.sourceName || item.organization,
+          lastVerifiedAt:
+            item.lastVerifiedAt || new Date().toISOString().slice(0, 10),
+        });
+      }
+    }
+  }
+
+  if (Array.isArray(groundingChunks)) {
+    for (const chunk of groundingChunks) {
+      const uri = chunk.web?.uri;
+      if (uri && /^https?:\/\//i.test(uri) && !seenUrls.has(uri)) {
+        seenUrls.add(uri);
+        groundingSources.push({
+          title: chunk.web?.title || uri,
+          url: uri,
+          sourceName: "Verified Web Source",
+          lastVerifiedAt: new Date().toISOString().slice(0, 10),
+        });
+      }
+    }
+  }
+
+  return groundingSources;
+}
+
+function buildUserFacingGeminiError(
+  lastErrorClass: ReturnType<typeof classifyGeminiError> | null
+): CopilotRunResult {
+  if (lastErrorClass?.kind === "invalid_key") {
+    return {
+      reply: "",
+      mode: "live_gemini",
+      providerLabel: "NAYORA AI Copilot",
+      isSimulated: false,
+      httpStatus: 502,
+      error: "NAYORA AI Copilot is temporarily unavailable. Please try again shortly.",
+    };
+  }
+  if (lastErrorClass?.kind === "timeout") {
+    return {
+      reply: "",
+      mode: "live_gemini",
+      providerLabel: "NAYORA AI Copilot",
+      isSimulated: false,
+      httpStatus: 504,
+      error: "NAYORA AI Copilot took a bit too long to respond. Please retry.",
+    };
+  }
+  if (lastErrorClass?.kind === "rate_limit") {
+    return {
+      reply: "",
+      mode: "live_gemini",
+      providerLabel: "NAYORA AI Copilot",
+      isSimulated: false,
+      httpStatus: 429,
+      error:
+        "NAYORA AI Copilot is receiving high demand right now. Please wait a moment and try again.",
+    };
+  }
+  return {
+    reply: "",
+    mode: "live_gemini",
+    providerLabel: "NAYORA AI Copilot",
+    isSimulated: false,
+    httpStatus: 502,
+    error: "NAYORA AI Copilot is temporarily unavailable right now. Please try again shortly.",
+  };
+}
+
+const ACTION_INSTRUCTIONS: Record<CopilotActionType, string> = {
+  explain_eligibility:
+    "Explain why I received my deterministic eligibility status, which rules pass, and what is missing.",
+  preparation_plan:
+    "Give me a prioritized, step-by-step preparation checklist and timeline for this application.",
+  draft_response:
+    "Draft an authentic, grounded short personal statement tailored to my profile and this opportunity.",
+  explain_terminology:
+    "Explain any difficult application, document, or eligibility terms for this opportunity in plain language.",
+  custom_question: "",
+};
+
 export async function runOpportunityCopilot(params: {
   actionType: CopilotActionType;
   message: string;
@@ -766,20 +896,7 @@ export async function runOpportunityCopilot(params: {
     catalogSummary
   );
   const followUpPrompts = buildFollowUpPrompts(opportunity, profile);
-
-  const actionInstructionMap: Record<CopilotActionType, string> = {
-    explain_eligibility:
-      "Explain why I received my deterministic eligibility status, which rules pass, and what is missing.",
-    preparation_plan:
-      "Give me a prioritized, step-by-step preparation checklist and timeline for this application.",
-    draft_response:
-      "Draft an authentic, grounded short personal statement tailored to my profile and this opportunity.",
-    explain_terminology:
-      "Explain any difficult application, document, or eligibility terms for this opportunity in plain language.",
-    custom_question: message,
-  };
-
-  const effectivePrompt = message.trim() || actionInstructionMap[actionType];
+  const effectivePrompt = message.trim() || ACTION_INSTRUCTIONS[actionType];
 
   const geminiKey = getServerGeminiApiKey();
   console.info(
@@ -794,24 +911,11 @@ export async function runOpportunityCopilot(params: {
     const candidateModels = Array.from(
       new Set<string>([primaryModel, ...GEMINI_FALLBACK_MODELS])
     );
-
-    const contents = [
-      ...history
-        .filter((turn) => turn.content && turn.content.trim().length > 0)
-        .slice(-10)
-        .map((turn) => ({
-          role: turn.role === "assistant" ? ("model" as const) : ("user" as const),
-          parts: [{ text: turn.content.trim().slice(0, 1500) }],
-        })),
-      { role: "user" as const, parts: [{ text: effectivePrompt }] },
-    ];
-
+    const contents = buildGeminiContents(history, effectivePrompt);
     const ai = new GoogleGenAI({ apiKey: geminiKey });
     let lastErrorClass: ReturnType<typeof classifyGeminiError> | null = null;
-    let lastModelUsed = primaryModel;
 
     for (const model of candidateModels) {
-      lastModelUsed = model;
       const enableWebSearch = process.env.NAYORA_ENABLE_GOOGLE_SEARCH === "1";
       const runAttempt = async (useSearchTool: boolean) =>
         ai.models.generateContent({
@@ -849,36 +953,6 @@ export async function runOpportunityCopilot(params: {
 
         console.info(`[NAYORA Copilot] gemini_success model=${model}`);
 
-        const groundingSources: CopilotGroundingSource[] = [];
-        const seenUrls = new Set<string>();
-        if (opportunity) {
-          seenUrls.add(opportunity.officialUrl);
-          groundingSources.push({
-            title: opportunity.title,
-            url: opportunity.officialUrl,
-            sourceName: opportunity.sourceName,
-            lastVerifiedAt: opportunity.lastVerifiedAt,
-          });
-        } else if (catalogSummary && catalogSummary.length > 0) {
-          for (const item of catalogSummary) {
-            if (groundingSources.length >= 4) break;
-            if (
-              item.officialUrl &&
-              !seenUrls.has(item.officialUrl) &&
-              (text.toLowerCase().includes(item.title.toLowerCase().slice(0, 18)) ||
-                item.eligibilityVerdict === "eligible")
-            ) {
-              seenUrls.add(item.officialUrl);
-              groundingSources.push({
-                title: item.title,
-                url: `/opportunities/${item.slug}`,
-                sourceName: item.sourceName || item.organization,
-                lastVerifiedAt: item.lastVerifiedAt || new Date().toISOString().slice(0, 10),
-              });
-            }
-          }
-        }
-
         const rawChunks = (
           response as {
             candidates?: Array<{
@@ -890,24 +964,18 @@ export async function runOpportunityCopilot(params: {
             }>;
           }
         ).candidates?.[0]?.groundingMetadata?.groundingChunks;
-        if (Array.isArray(rawChunks)) {
-          for (const chunk of rawChunks) {
-            const uri = chunk.web?.uri;
-            if (uri && /^https?:\/\//i.test(uri) && !seenUrls.has(uri)) {
-              seenUrls.add(uri);
-              groundingSources.push({
-                title: chunk.web?.title || uri,
-                url: uri,
-                sourceName: "Live Web Verification",
-                lastVerifiedAt: new Date().toISOString().slice(0, 10),
-              });
-            }
-          }
-        }
+
+        const groundingSources = buildGroundingSources({
+          text,
+          opportunity,
+          catalogSummary,
+          groundingChunks: rawChunks,
+        });
+
         return {
           reply: text,
           mode: "live_gemini",
-          providerLabel: `Gemini (${model})`,
+          providerLabel: "NAYORA AI Copilot",
           isSimulated: false,
           followUpPrompts,
           sources: groundingSources,
@@ -921,15 +989,7 @@ export async function runOpportunityCopilot(params: {
           }`
         );
         if (classified.kind === "invalid_key") {
-          return {
-            reply: "",
-            mode: "live_gemini",
-            providerLabel: `Gemini (${model})`,
-            isSimulated: false,
-            httpStatus: 502,
-            error:
-              "Gemini API key appears invalid or unauthorized (HTTP 401/403). Please verify GEMINI_API_KEY in server configuration.",
-          };
+          return buildUserFacingGeminiError(classified);
         }
         if (
           classified.kind === "timeout" ||
@@ -942,40 +1002,7 @@ export async function runOpportunityCopilot(params: {
       }
     }
 
-    if (lastErrorClass?.kind === "timeout") {
-      return {
-        reply: "",
-        mode: "live_gemini",
-        providerLabel: `Gemini (${lastModelUsed})`,
-        isSimulated: false,
-        httpStatus: 504,
-        error:
-          "Live Gemini AI request timed out across available models. Please retry.",
-      };
-    }
-
-    if (lastErrorClass?.kind === "rate_limit") {
-      return {
-        reply: "",
-        mode: "live_gemini",
-        providerLabel: `Gemini (${lastModelUsed})`,
-        isSimulated: false,
-        httpStatus: 429,
-        error:
-          "Google Gemini API rate limit or quota was temporarily reached (HTTP 429). Please wait a moment and try again.",
-      };
-    }
-
-    return {
-      reply: "",
-      mode: "live_gemini",
-      providerLabel: `Gemini (${lastModelUsed})`,
-      isSimulated: false,
-      httpStatus: 502,
-      error: `Live Gemini AI service failed (${
-        lastErrorClass?.status ? `HTTP ${lastErrorClass.status}` : "service error"
-      }). Please try again shortly.`,
-    };
+    return buildUserFacingGeminiError(lastErrorClass);
   }
 
   const openaiKey = process.env.OPENAI_API_KEY?.trim();
@@ -1013,16 +1040,14 @@ export async function runOpportunityCopilot(params: {
       );
 
       if (!response.ok) {
+        console.error(`[NAYORA Copilot] fallback_provider_error status=${response.status}`);
         return {
           reply: "",
           mode: "live_openai",
-          providerLabel: `OpenAI (${model})`,
+          providerLabel: "NAYORA AI Copilot",
           isSimulated: false,
           httpStatus: response.status === 429 ? 429 : 502,
-          error:
-            response.status === 401 || response.status === 403
-              ? "OpenAI API key appears invalid or unauthorized."
-              : `Live OpenAI API returned HTTP ${response.status}. Please retry.`,
+          error: "NAYORA AI Copilot is temporarily unavailable. Please retry shortly.",
         };
       }
 
@@ -1034,17 +1059,17 @@ export async function runOpportunityCopilot(params: {
         return {
           reply: "",
           mode: "live_openai",
-          providerLabel: `OpenAI (${model})`,
+          providerLabel: "NAYORA AI Copilot",
           isSimulated: false,
           httpStatus: 502,
-          error: "Live OpenAI API returned an empty response. Please retry.",
+          error: "NAYORA AI Copilot did not return an answer. Please retry.",
         };
       }
 
       return {
         reply: text,
         mode: "live_openai",
-        providerLabel: `OpenAI (${model})`,
+        providerLabel: "NAYORA AI Copilot",
         isSimulated: false,
         followUpPrompts,
       };
@@ -1052,13 +1077,13 @@ export async function runOpportunityCopilot(params: {
       return {
         reply: "",
         mode: "live_openai",
-        providerLabel: `OpenAI (${model})`,
+        providerLabel: "NAYORA AI Copilot",
         isSimulated: false,
         httpStatus: err instanceof Error && err.name === "TimeoutError" ? 504 : 502,
         error:
           err instanceof Error && err.name === "TimeoutError"
-            ? "Live AI request timed out after 15 seconds. Please retry."
-            : "Live AI connection error. Please check network or key and retry.",
+            ? "NAYORA AI Copilot took too long to respond. Please retry."
+            : "NAYORA AI Copilot could not be reached. Please try again.",
       };
     }
   }
@@ -1070,11 +1095,11 @@ export async function runOpportunityCopilot(params: {
     return {
       reply: "",
       mode: "demo_simulated",
-      providerLabel: "Live AI Unavailable",
+      providerLabel: "NAYORA AI Copilot",
       isSimulated: false,
       httpStatus: 503,
       error:
-        "Live Gemini AI service is not configured on the server right now. Please try again later.",
+        "NAYORA AI Copilot is currently unavailable right now. Please try again later.",
     };
   }
 
@@ -1088,8 +1113,252 @@ export async function runOpportunityCopilot(params: {
       studentSummary
     ),
     mode: "demo_simulated",
-    providerLabel: "Simulated Fallback Mode",
+    providerLabel: "NAYORA AI Copilot",
     isSimulated: true,
     followUpPrompts,
   };
+}
+
+/**
+ * Streams genuine real-time token deltas from Gemini's `generateContentStream` API.
+ * Falls back cleanly across candidate Flash-Lite models if an error occurs before the
+ * first chunk arrives, and respects client-initiated aborts (`Stop Generating`).
+ */
+export async function streamOpportunityCopilot(params: {
+  actionType: CopilotActionType;
+  message: string;
+  history?: CopilotTurnInput[];
+  profile: StudentProfile | null;
+  opportunity: Opportunity | null;
+  evaluation: EligibilityEvaluation | null;
+  studentSummary?: CopilotStudentSummary;
+  catalogSummary?: CopilotCatalogItemSummary[];
+  abortSignal?: AbortSignal;
+  onChunk: (delta: string) => void | Promise<void>;
+}): Promise<CopilotRunResult & { aborted?: boolean }> {
+  const {
+    actionType,
+    message,
+    history = [],
+    profile,
+    opportunity,
+    evaluation,
+    studentSummary,
+    catalogSummary,
+    abortSignal,
+    onChunk,
+  } = params;
+
+  const systemPrompt = buildSystemContext(
+    profile,
+    opportunity,
+    evaluation,
+    studentSummary,
+    catalogSummary
+  );
+  const followUpPrompts = buildFollowUpPrompts(opportunity, profile);
+  const effectivePrompt = message.trim() || ACTION_INSTRUCTIONS[actionType];
+  const geminiKey = getServerGeminiApiKey();
+
+  console.info(
+    `[NAYORA Copilot] stream_init hasGeminiKey=${Boolean(
+      geminiKey
+    )} env=${process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown"} action=${actionType}`
+  );
+
+  if (!geminiKey) {
+    console.warn("[NAYORA Copilot] stream_unavailable: GEMINI_API_KEY missing");
+    return {
+      reply: "",
+      mode: "demo_simulated",
+      providerLabel: "NAYORA AI Copilot",
+      isSimulated: false,
+      httpStatus: 503,
+      error:
+        "NAYORA AI Copilot is temporarily unavailable right now. Please try again later.",
+    };
+  }
+
+  const primaryModel = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+  const candidateModels = Array.from(
+    new Set<string>([primaryModel, ...GEMINI_FALLBACK_MODELS])
+  );
+  const contents = buildGeminiContents(history, effectivePrompt);
+  const ai = new GoogleGenAI({ apiKey: geminiKey });
+
+  let lastErrorClass: ReturnType<typeof classifyGeminiError> | null = null;
+
+  for (const model of candidateModels) {
+    if (abortSignal?.aborted) {
+      return {
+        reply: "",
+        mode: "live_gemini",
+        providerLabel: "NAYORA AI Copilot",
+        isSimulated: false,
+        aborted: true,
+        followUpPrompts,
+        sources: [],
+      };
+    }
+
+    const enableWebSearch = process.env.NAYORA_ENABLE_GOOGLE_SEARCH === "1";
+    const attemptController = new AbortController();
+    let firstChunkReceived = false;
+    let accumulated = "";
+    const collectedChunks: Array<{ web?: { uri?: string; title?: string } }> = [];
+
+    const onParentAbort = () => attemptController.abort();
+    abortSignal?.addEventListener("abort", onParentAbort, { once: true });
+
+    // Timeout guards stalled connection before first chunk; longer overall ceiling for streaming
+    const firstChunkTimer = setTimeout(() => {
+      if (!firstChunkReceived) {
+        attemptController.abort();
+      }
+    }, 8500);
+    const totalTimer = setTimeout(() => {
+      attemptController.abort();
+    }, 50000);
+
+    try {
+      const startStream = async (useSearchTool: boolean) =>
+        ai.models.generateContentStream({
+          model,
+          contents,
+          config: {
+            systemInstruction: systemPrompt,
+            temperature: 0.35,
+            maxOutputTokens: 1600,
+            ...(useSearchTool ? { tools: [{ googleSearch: {} }] } : {}),
+            abortSignal: attemptController.signal,
+          },
+        });
+
+      let stream;
+      try {
+        stream = await startStream(enableWebSearch);
+      } catch (firstErr) {
+        if (enableWebSearch && classifyGeminiError(firstErr).kind === "rate_limit") {
+          stream = await startStream(false);
+        } else {
+          throw firstErr;
+        }
+      }
+
+      for await (const chunk of stream) {
+        if (abortSignal?.aborted) break;
+        const delta = typeof chunk.text === "string" ? chunk.text : "";
+        if (delta) {
+          if (!firstChunkReceived) {
+            firstChunkReceived = true;
+            clearTimeout(firstChunkTimer);
+          }
+          accumulated += delta;
+          await onChunk(delta);
+        }
+        const rawGrounding = (
+          chunk as {
+            candidates?: Array<{
+              groundingMetadata?: {
+                groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+              };
+            }>;
+          }
+        ).candidates?.[0]?.groundingMetadata?.groundingChunks;
+        if (Array.isArray(rawGrounding)) {
+          collectedChunks.push(...rawGrounding);
+        }
+      }
+
+      const finalText = accumulated.trim();
+      if (abortSignal?.aborted) {
+        const groundingSources = buildGroundingSources({
+          text: finalText,
+          opportunity,
+          catalogSummary,
+          groundingChunks: collectedChunks,
+        });
+        console.info(`[NAYORA Copilot] gemini_stream_stopped model=${model}`);
+        return {
+          reply: finalText,
+          mode: "live_gemini",
+          providerLabel: "NAYORA AI Copilot",
+          isSimulated: false,
+          aborted: true,
+          followUpPrompts,
+          sources: groundingSources,
+        };
+      }
+
+      if (!validateModelOutput(finalText)) {
+        console.warn(`[NAYORA Copilot] gemini_stream_empty model=${model}`);
+        lastErrorClass = { kind: "other", status: 502 };
+        continue;
+      }
+
+      console.info(`[NAYORA Copilot] gemini_stream_success model=${model}`);
+      const groundingSources = buildGroundingSources({
+        text: finalText,
+        opportunity,
+        catalogSummary,
+        groundingChunks: collectedChunks,
+      });
+
+      return {
+        reply: finalText,
+        mode: "live_gemini",
+        providerLabel: "NAYORA AI Copilot",
+        isSimulated: false,
+        followUpPrompts,
+        sources: groundingSources,
+      };
+    } catch (err) {
+      if (abortSignal?.aborted) {
+        return {
+          reply: accumulated.trim(),
+          mode: "live_gemini",
+          providerLabel: "NAYORA AI Copilot",
+          isSimulated: false,
+          aborted: true,
+          followUpPrompts,
+          sources: [],
+        };
+      }
+      if (firstChunkReceived && accumulated.trim().length > 20) {
+        console.warn(`[NAYORA Copilot] gemini_stream_interrupted model=${model}`);
+        return {
+          reply: accumulated.trim(),
+          mode: "live_gemini",
+          providerLabel: "NAYORA AI Copilot",
+          isSimulated: false,
+          httpStatus: 502,
+          error: "Response stream was interrupted mid-generation. Please retry.",
+        };
+      }
+      const classified = classifyGeminiError(err);
+      lastErrorClass = classified;
+      console.error(
+        `[NAYORA Copilot] gemini_stream_error model=${model} kind=${classified.kind} status=${
+          classified.status ?? "unknown"
+        }`
+      );
+      if (classified.kind === "invalid_key") {
+        return buildUserFacingGeminiError(classified);
+      }
+      if (
+        classified.kind === "timeout" ||
+        classified.kind === "transient" ||
+        classified.kind === "rate_limit"
+      ) {
+        continue;
+      }
+      break;
+    } finally {
+      clearTimeout(firstChunkTimer);
+      clearTimeout(totalTimer);
+      abortSignal?.removeEventListener("abort", onParentAbort);
+    }
+  }
+
+  return buildUserFacingGeminiError(lastErrorClass);
 }

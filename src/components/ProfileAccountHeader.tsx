@@ -44,7 +44,11 @@ export function ProfileAccountHeader({ user }: { user: UserAccount }) {
               </span>
             )}
           </div>
-          <p className="text-xs text-[var(--ny-text-muted)]">{user.email}</p>
+          <p className="text-xs text-[var(--ny-text-muted)]">
+            {user.email.endsWith("@phone.nayora.local") && user.phone
+              ? user.phone
+              : user.email}
+          </p>
         </div>
       </div>
 

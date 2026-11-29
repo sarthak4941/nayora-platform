@@ -25,17 +25,16 @@ export async function GET() {
     const hasSessionSecret = isSessionSecretConfigured();
     const hasGeminiKey = Boolean(getServerGeminiApiKey());
 
+    // Keep provider, key-presence, and model diagnostics in server logs only (never in public UI/responses)
     console.info(
-      `[NAYORA /api/health] hasGeminiKey=${hasGeminiKey} provider=${copilot.provider} storageMode=${storage.mode}`
+      `[NAYORA /api/health] hasGeminiKey=${hasGeminiKey} defaultModel=${DEFAULT_GEMINI_MODEL} provider=${copilot.provider} storageMode=${storage.mode}`
     );
 
     return NextResponse.json({
       ok: true,
       opportunitiesCount: opportunities.length,
       copilot: {
-        ...copilot,
-        hasGeminiKey,
-        defaultModel: DEFAULT_GEMINI_MODEL,
+        available: copilot.configured,
       },
       cron: {
         path: "/api/cron/ingest",

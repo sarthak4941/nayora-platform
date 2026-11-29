@@ -7,15 +7,15 @@ import {
   MAX_COPILOT_HISTORY_TURNS,
   MAX_COPILOT_MESSAGE_LENGTH,
   runOpportunityCopilot,
+  streamOpportunityCopilot,
   type CopilotActionType,
   type CopilotTurnInput,
 } from "@/lib/copilot";
 import {
   clearCopilotInteractions,
   evaluateAllOpportunitiesForProfile,
-  getAllOpportunities,
-  getOpportunityBySlugOrId,
   getProfileByUserId,
+  getOpportunityBySlugOrId,
   getUserPreferences,
   listApplications,
   listCopilotInteractions,
@@ -44,6 +44,11 @@ function getRateLimitClientKey(request: Request, userId?: string | null): string
   return `ip:${forwarded || realIp || "local"}`;
 }
 
+function formatSseEvent(event: string, data: unknown): Uint8Array {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  return new TextEncoder().encode(payload);
+}
+
 export async function GET() {
   const user = await getSessionUser();
   const status = getCopilotConfigurationStatus();
@@ -54,7 +59,8 @@ export async function GET() {
   );
   const history = user ? listCopilotInteractions(user.id, 15) : [];
   return NextResponse.json({
-    status,
+    ok: true,
+    available: status.configured,
     history,
     authenticated: Boolean(user),
   });
@@ -62,9 +68,10 @@ export async function GET() {
 
 export async function DELETE() {
   const user = await getSessionUser();
-  if (user) {
-    clearCopilotInteractions(user.id);
+  if (!user) {
+    return NextResponse.json({ error: "Not authenticated." }, { status: 401 });
   }
+  clearCopilotInteractions(user.id);
   return NextResponse.json({ ok: true });
 }
 
@@ -75,6 +82,7 @@ export async function POST(request: Request) {
       actionType?: CopilotActionType;
       message?: string;
       history?: CopilotTurnInput[];
+      stream?: boolean;
     };
     try {
       body = (await request.json()) as typeof body;
@@ -102,7 +110,7 @@ export async function POST(request: Request) {
     const message = rawMessage.trim();
     if (actionType === "custom_question" && !message) {
       return NextResponse.json(
-        { error: "Please enter a question for NAYORA Opportunity Copilot." },
+        { error: "Please enter a question for NAYORA AI Copilot." },
         { status: 400 }
       );
     }
@@ -122,7 +130,7 @@ export async function POST(request: Request) {
     if (!rateLimit.allowed) {
       return NextResponse.json(
         {
-          error: `Too many Copilot requests. Please wait ${rateLimit.retryAfterSeconds} seconds before trying again.`,
+          error: `Too many requests. Please wait ${rateLimit.retryAfterSeconds} seconds before trying again.`,
         },
         {
           status: 429,
@@ -268,6 +276,86 @@ export async function POST(request: Request) {
         }))
       : undefined;
 
+    if (body.stream) {
+      const sseStream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          let closed = false;
+          const safeEnqueue = (data: Uint8Array) => {
+            if (closed) return;
+            try {
+              controller.enqueue(data);
+            } catch {
+              closed = true;
+            }
+          };
+
+          safeEnqueue(formatSseEvent("start", { ok: true }));
+
+          const result = await streamOpportunityCopilot({
+            actionType,
+            message,
+            history: sanitizedHistory,
+            profile,
+            opportunity,
+            evaluation,
+            studentSummary,
+            catalogSummary,
+            abortSignal: request.signal,
+            onChunk: (delta) => {
+              safeEnqueue(formatSseEvent("chunk", { delta }));
+            },
+          });
+
+          if (result.error) {
+            console.error(
+              `[NAYORA /api/copilot STREAM] error_status=${result.httpStatus ?? 502}`
+            );
+            safeEnqueue(formatSseEvent("error", { error: result.error }));
+          } else {
+            if (user && result.reply && !result.aborted) {
+              recordCopilotInteraction(
+                user.id,
+                opportunity?.id ?? null,
+                message || actionType,
+                result.reply,
+                result.mode,
+                actionType
+              );
+            }
+            safeEnqueue(
+              formatSseEvent("done", {
+                ok: true,
+                reply: result.reply,
+                followUpPrompts: result.followUpPrompts,
+                sources: result.sources,
+                evaluation,
+                aborted: Boolean(result.aborted),
+              })
+            );
+          }
+
+          if (!closed) {
+            closed = true;
+            try {
+              controller.close();
+            } catch {
+              // ignore stream already closed
+            }
+          }
+        },
+      });
+
+      return new Response(sseStream, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        },
+      });
+    }
+
     const result = await runOpportunityCopilot({
       actionType,
       message,
@@ -289,7 +377,7 @@ export async function POST(request: Request) {
       return NextResponse.json(
         {
           error: result.error,
-          providerLabel: result.providerLabel,
+          providerLabel: "NAYORA AI Copilot",
           mode: result.mode,
         },
         { status: result.httpStatus ?? 502 }
@@ -309,12 +397,17 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       ok: true,
-      ...result,
+      reply: result.reply,
+      mode: result.mode,
+      providerLabel: "NAYORA AI Copilot",
+      isSimulated: result.isSimulated,
+      followUpPrompts: result.followUpPrompts,
+      sources: result.sources,
       evaluation,
     });
   } catch {
     return NextResponse.json(
-      { error: "Copilot request failed. Please try again." },
+      { error: "NAYORA AI Copilot request failed. Please try again." },
       { status: 500 }
     );
   }

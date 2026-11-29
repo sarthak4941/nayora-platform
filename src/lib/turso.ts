@@ -279,9 +279,12 @@ async function ensureTursoTables(): Promise<void> {
       sql: `CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         email TEXT UNIQUE NOT NULL,
+        phone TEXT,
         password_hash TEXT NOT NULL,
         display_name TEXT NOT NULL,
         is_demo INTEGER NOT NULL DEFAULT 0,
+        email_verified_at TEXT,
+        phone_verified_at TEXT,
         role TEXT NOT NULL DEFAULT 'student',
         created_at TEXT NOT NULL
       )`,
@@ -404,6 +407,15 @@ async function ensureTursoTables(): Promise<void> {
       )`,
     },
   ]);
+
+  for (const alterSql of [
+    `ALTER TABLE users ADD COLUMN phone TEXT`,
+    `ALTER TABLE users ADD COLUMN email_verified_at TEXT`,
+    `ALTER TABLE users ADD COLUMN phone_verified_at TEXT`,
+  ]) {
+    await executeTursoPipeline([{ sql: alterSql }]).catch(() => {});
+  }
+
   globalTursoCache.__tursoSchemaReady = true;
 }
 
@@ -746,12 +758,13 @@ export async function pushCatalogAndLogsToTurso(): Promise<{
 export async function pullUserWorkspaceFromTurso(params: {
   userId?: string;
   email?: string;
+  phone?: string;
 }): Promise<{ configured: boolean; found: boolean }> {
   if (!isTursoConfigured()) {
     return { configured: false, found: false };
   }
-  const { userId, email } = params;
-  if (!userId && !email) {
+  const { userId, email, phone } = params;
+  if (!userId && !email && !phone) {
     return { configured: true, found: false };
   }
   try {
@@ -759,10 +772,15 @@ export async function pullUserWorkspaceFromTurso(params: {
     const userRes = await executeTursoPipeline([
       userId
         ? { sql: `SELECT * FROM users WHERE id = ? LIMIT 1`, args: [userId] }
-        : {
-            sql: `SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1`,
-            args: [email!],
-          },
+        : email
+          ? {
+              sql: `SELECT * FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1`,
+              args: [email],
+            }
+          : {
+              sql: `SELECT * FROM users WHERE phone = ? LIMIT 1`,
+              args: [phone!],
+            },
     ]);
     const uCols = userRes[0]?.cols;
     const uRows = userRes[0]?.rows;
@@ -790,17 +808,23 @@ export async function pullUserWorkspaceFromTurso(params: {
     db.exec("BEGIN IMMEDIATE;");
     try {
       db.prepare(
-        `INSERT INTO users (id, email, password_hash, display_name, is_demo, role, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO users (id, email, phone, password_hash, display_name, is_demo, email_verified_at, phone_verified_at, role, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            display_name = excluded.display_name,
+           phone = COALESCE(excluded.phone, users.phone),
+           email_verified_at = COALESCE(excluded.email_verified_at, users.email_verified_at),
+           phone_verified_at = COALESCE(excluded.phone_verified_at, users.phone_verified_at),
            role = excluded.role`
       ).run(
         u.id,
         u.email,
+        u.phone ?? null,
         u.password_hash,
         u.display_name,
         u.is_demo,
+        u.email_verified_at ?? null,
+        u.phone_verified_at ?? null,
         u.role ?? "student",
         u.created_at
       );
@@ -999,12 +1023,18 @@ export async function pushUserWorkspaceToTurso(userId: string): Promise<void> {
 
     const statements: Array<{ sql: string; args: SqlArg[] }> = [
       {
-        sql: `INSERT INTO users (id, email, password_hash, display_name, is_demo, role, created_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?)
-              ON CONFLICT(id) DO UPDATE SET display_name = excluded.display_name, role = excluded.role`,
+        sql: `INSERT INTO users (id, email, phone, password_hash, display_name, is_demo, email_verified_at, phone_verified_at, role, created_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                display_name = excluded.display_name,
+                phone = COALESCE(excluded.phone, users.phone),
+                email_verified_at = COALESCE(excluded.email_verified_at, users.email_verified_at),
+                phone_verified_at = COALESCE(excluded.phone_verified_at, users.phone_verified_at),
+                role = excluded.role`,
         args: [
-          userRow.id, userRow.email, userRow.password_hash, userRow.display_name,
-          userRow.is_demo, userRow.role ?? "student", userRow.created_at,
+          userRow.id, userRow.email, userRow.phone ?? null, userRow.password_hash, userRow.display_name,
+          userRow.is_demo, userRow.email_verified_at ?? null, userRow.phone_verified_at ?? null,
+          userRow.role ?? "student", userRow.created_at,
         ],
       },
     ];

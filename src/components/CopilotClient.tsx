@@ -10,11 +10,12 @@ import {
   ClipboardCheck,
   Copy,
   FileEdit,
+  Loader2,
   RefreshCw,
   RotateCcw,
   Send,
-  ShieldCheck,
   Sparkles,
+  Square,
   Trash2,
 } from "lucide-react";
 import type {
@@ -30,8 +31,8 @@ interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
-  mode?: "live_gemini" | "live_openai" | "demo_simulated";
-  providerLabel?: string;
+  isStreaming?: boolean;
+  wasStopped?: boolean;
   isError?: boolean;
   retryPayload?: {
     actionType: CopilotActionType;
@@ -43,13 +44,39 @@ interface ChatMessage {
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   const tokenRegex =
-    /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\((?:\/[a-zA-Z0-9/?=&_#-]*|https?:\/\/[^\s)]+)\)|(?<!\()\/opportunities\/[a-zA-Z0-9_-]+)/g;
+    /(\*\*\[[^\]]+\]\((?:\/[a-zA-Z0-9/?=&_#-]*|https?:\/\/[^\s)]+)\)\*\*|\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\((?:\/[a-zA-Z0-9/?=&_#-]*|https?:\/\/[^\s)]+)\)|(?<!\()\/opportunities\/[a-zA-Z0-9_-]+)/g;
   const parts = text.split(tokenRegex);
   return parts.map((part, idx) => {
+    const boldLinkMatch = part.match(
+      /^\*\*\[([^\]]+)\]\((\/[a-zA-Z0-9/?=&_#-]*|https?:\/\/[^\s)]+)\)\*\*$/
+    );
+    if (boldLinkMatch) {
+      const label = boldLinkMatch[1];
+      const href = boldLinkMatch[2];
+      return href.startsWith("/") ? (
+        <Link
+          key={idx}
+          href={href}
+          className="font-semibold text-[var(--ny-accent-text)] underline underline-offset-2 hover:opacity-80"
+        >
+          {label}
+        </Link>
+      ) : (
+        <a
+          key={idx}
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-semibold text-[var(--ny-accent-text)] underline underline-offset-2 hover:opacity-80"
+        >
+          {label} ↗
+        </a>
+      );
+    }
     if (part.startsWith("**") && part.endsWith("**")) {
       return (
         <strong key={idx} className="font-semibold text-[var(--ny-text)]">
-          {part.slice(2, -2)}
+          {renderInlineMarkdown(part.slice(2, -2))}
         </strong>
       );
     }
@@ -108,38 +135,128 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
   });
 }
 
-function renderFormattedText(text: string): React.ReactNode {
-  return text.split("\n").map((line, i) => {
-    const trimmed = line.trim();
-    if (!trimmed) return <div key={i} className="h-2" />;
+function splitTableRow(rowLine: string): string[] {
+  const cleaned = rowLine.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return cleaned.split("|").map((c) => c.trim());
+}
 
-    if (trimmed.startsWith("### ") || trimmed.startsWith("## ")) {
-      const headingText = trimmed.replace(/^#{2,3}\s+/, "");
-      return (
+function isMarkdownTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return false;
+  const cells = splitTableRow(trimmed);
+  return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
+}
+
+function renderFormattedText(text: string): React.ReactNode {
+  const lines = text.split("\n");
+  const blocks: React.ReactNode[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      blocks.push(<div key={`sp-${i}`} className="h-2" />);
+      i++;
+      continue;
+    }
+
+    // Markdown table detection (header row + |---|---| separator)
+    if (
+      trimmed.includes("|") &&
+      i + 1 < lines.length &&
+      isMarkdownTableSeparator(lines[i + 1])
+    ) {
+      const headers = splitTableRow(trimmed);
+      i += 2;
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim().includes("|")) {
+        rows.push(splitTableRow(lines[i]));
+        i++;
+      }
+      blocks.push(
+        <div
+          key={`tbl-${i}`}
+          className="my-2 overflow-x-auto rounded-xl border border-[var(--ny-border)]"
+        >
+          <table className="w-full border-collapse text-left text-xs">
+            <thead className="bg-[var(--ny-surface)] text-[var(--ny-text)]">
+              <tr>
+                {headers.map((h, colIdx) => (
+                  <th
+                    key={colIdx}
+                    className="border-b border-[var(--ny-border)] px-3 py-2 font-semibold"
+                  >
+                    {renderInlineMarkdown(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, rIdx) => (
+                <tr
+                  key={rIdx}
+                  className="border-b border-[var(--ny-border)] last:border-none"
+                >
+                  {headers.map((_, colIdx) => (
+                    <td
+                      key={colIdx}
+                      className="px-3 py-2 align-top text-[var(--ny-text-secondary)]"
+                    >
+                      {(row[colIdx] ?? "").split(/<br\s*\/?>/i).map((seg, sIdx) => (
+                        <div key={sIdx}>{renderInlineMarkdown(seg.trim())}</div>
+                      ))}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
+    if (trimmed === "---" || trimmed === "***") {
+      blocks.push(
+        <hr key={`hr-${i}`} className="my-2 border-[var(--ny-border)]" />
+      );
+      i++;
+      continue;
+    }
+
+    if (/^#{1,4}\s+/.test(trimmed)) {
+      const headingText = trimmed.replace(/^#{1,4}\s+/, "");
+      blocks.push(
         <h4
-          key={i}
-          className="mt-1.5 font-display text-sm font-bold text-[var(--ny-accent-text)]"
+          key={`h-${i}`}
+          className="mt-2 font-display text-sm font-bold text-[var(--ny-accent-text)]"
         >
           {renderInlineMarkdown(headingText)}
         </h4>
       );
+      i++;
+      continue;
     }
 
     if (trimmed.startsWith(">")) {
-      return (
+      blocks.push(
         <blockquote
-          key={i}
+          key={`bq-${i}`}
           className="my-1 border-l-2 border-[var(--ny-gold)] pl-3 italic text-[var(--ny-text-secondary)]"
         >
           {renderInlineMarkdown(trimmed.replace(/^>\s*/, ""))}
         </blockquote>
       );
+      i++;
+      continue;
     }
 
     const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
     if (bulletMatch) {
-      return (
-        <div key={i} className="flex items-start gap-2 pl-1 leading-relaxed">
+      blocks.push(
+        <div key={`b-${i}`} className="flex items-start gap-2 pl-1 leading-relaxed">
           <span
             aria-hidden="true"
             className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ny-accent)]"
@@ -147,43 +264,44 @@ function renderFormattedText(text: string): React.ReactNode {
           <span>{renderInlineMarkdown(bulletMatch[1])}</span>
         </div>
       );
+      i++;
+      continue;
     }
 
     const numberedMatch = trimmed.match(/^(\d+\.)\s+(.+)$/);
     if (numberedMatch) {
-      return (
-        <div key={i} className="flex items-start gap-2 pl-1 leading-relaxed">
+      blocks.push(
+        <div key={`n-${i}`} className="flex items-start gap-2 pl-1 leading-relaxed">
           <span className="shrink-0 font-semibold text-[var(--ny-accent-text)]">
             {numberedMatch[1]}
           </span>
           <span>{renderInlineMarkdown(numberedMatch[2])}</span>
         </div>
       );
+      i++;
+      continue;
     }
 
-    return (
-      <p key={i} className="leading-relaxed">
+    blocks.push(
+      <p key={`p-${i}`} className="leading-relaxed">
         {renderInlineMarkdown(line)}
       </p>
     );
-  });
+    i++;
+  }
+
+  return blocks;
 }
 
 export function CopilotClient({
   opportunities,
   profile,
   initialSlug,
-  configStatus,
   initialHistory,
 }: {
   opportunities: Opportunity[];
   profile: StudentProfile | null;
   initialSlug?: string;
-  configStatus: {
-    configured: boolean;
-    provider: "gemini" | "openai" | "demo";
-    label: string;
-  };
   initialHistory: CopilotMessageRecord[];
 }) {
   const initialOpp = useMemo(() => {
@@ -207,13 +325,6 @@ export function CopilotClient({
         id: h.id,
         role: "assistant",
         content: h.response,
-        mode: h.mode,
-        providerLabel:
-          h.mode === "live_gemini"
-            ? "Gemini AI"
-            : h.mode === "live_openai"
-              ? "OpenAI"
-              : "NAYORA Copilot",
       });
     }
     return list;
@@ -221,18 +332,26 @@ export function CopilotClient({
 
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [waitingForFirstChunk, setWaitingForFirstChunk] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [liveVerifyStatus, setLiveVerifyStatus] = useState<
-    "ready_pending" | "live_verified" | "error" | "fallback"
-  >(() => (configStatus.configured ? "ready_pending" : "fallback"));
-  const [liveProviderText, setLiveProviderText] = useState<string>(
-    configStatus.label
-  );
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const shouldAutoScrollRef = useRef(true);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const handleChatScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // Pause auto-scroll cleanly if user scrolls upward manually
+    shouldAutoScrollRef.current = distanceFromBottom < 72;
+  };
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [messages.length, sending]);
+    if (!shouldAutoScrollRef.current) return;
+    chatEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+  }, [messages, sending, waitingForFirstChunk]);
 
   const selectedOpp = useMemo(
     () => opportunities.find((o) => o.id === selectedOppId) ?? null,
@@ -262,6 +381,10 @@ export function CopilotClient({
     ];
   }, [selectedOpp]);
 
+  const handleStopGenerating = () => {
+    abortControllerRef.current?.abort();
+  };
+
   const sendCopilotAction = async (
     actionType: CopilotActionType,
     customText = "",
@@ -278,9 +401,11 @@ export function CopilotClient({
             : "Explain difficult eligibility and application terms");
 
     const nextHistory = messages
-      .filter((m) => !m.isError)
+      .filter((m) => !m.isError && m.content.trim().length > 0)
       .slice(-8)
       .map((m) => ({ role: m.role, content: m.content }));
+
+    shouldAutoScrollRef.current = true;
 
     if (appendUserTurn) {
       setMessages((prev) => [
@@ -293,43 +418,44 @@ export function CopilotClient({
       ]);
     }
 
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const assistantMsgId = `a-${Date.now()}`;
+    let hasCreatedAssistantBubble = false;
+    let streamedText = "";
+
     setSending(true);
+    setWaitingForFirstChunk(true);
+
     try {
       const res = await fetch("/api/copilot", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
+        signal: controller.signal,
         body: JSON.stringify({
           opportunityId: selectedOpp?.id ?? null,
           actionType,
           message: customText,
           history: nextHistory,
+          stream: true,
         }),
       });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        reply?: string;
-        error?: string;
-        mode?: ChatMessage["mode"];
-        providerLabel?: string;
-        isSimulated?: boolean;
-        followUpPrompts?: string[];
-        sources?: CopilotGroundingSource[];
-      };
 
-      if (!res.ok || data.error) {
-        setLiveVerifyStatus(res.status === 503 ? "fallback" : "error");
-        setLiveProviderText(
-          data.error || "Live AI request failed. Click Retry to test again."
-        );
+      const contentType = res.headers.get("content-type") || "";
+
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as {
+          error?: string;
+        };
         setMessages((prev) => [
           ...prev,
           {
             id: `err-${Date.now()}`,
             role: "assistant",
             content:
-              data.error ||
-              "Live AI request could not be completed. Please retry.",
+              errData.error ||
+              "NAYORA AI Copilot is temporarily unavailable. Please retry.",
             isError: true,
             retryPayload: { actionType, text: customText },
           },
@@ -337,45 +463,213 @@ export function CopilotClient({
         return;
       }
 
-      if (data.mode === "live_gemini" && data.isSimulated === false) {
-        setLiveVerifyStatus("live_verified");
-        setLiveProviderText(
-          data.providerLabel
-            ? `Verified response from ${data.providerLabel}`
-            : "Verified live Gemini API response"
-        );
-      } else {
-        setLiveVerifyStatus("fallback");
-        setLiveProviderText(data.providerLabel || "Fallback response active");
+      if (contentType.includes("application/json")) {
+        const data = (await res.json()) as {
+          reply?: string;
+          error?: string;
+          followUpPrompts?: string[];
+          sources?: CopilotGroundingSource[];
+        };
+        setWaitingForFirstChunk(false);
+        if (data.error) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `err-${Date.now()}`,
+              role: "assistant",
+              content: data.error || "NAYORA AI Copilot request could not finish.",
+              isError: true,
+              retryPayload: { actionType, text: customText },
+            },
+          ]);
+          return;
+        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: assistantMsgId,
+            role: "assistant",
+            content: data.reply || "",
+            followUpPrompts: data.followUpPrompts,
+            sources: data.sources,
+          },
+        ]);
+        return;
       }
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}`,
-          role: "assistant",
-          content: data.reply || "",
-          mode: data.mode,
-          providerLabel: data.providerLabel,
-          followUpPrompts: data.followUpPrompts,
-          sources: data.sources,
-        },
-      ]);
-    } catch {
-      setLiveVerifyStatus("error");
-      setLiveProviderText("Unable to reach NAYORA Copilot endpoint.");
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `err-${Date.now()}`,
-          role: "assistant",
-          content:
-            "Unable to reach NAYORA Copilot service. Check connection and retry.",
-          isError: true,
-          retryPayload: { actionType, text: customText },
-        },
-      ]);
+      const reader = res.body?.getReader();
+      if (!reader) {
+        throw new Error("Empty response stream.");
+      }
+
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let streamErrorMessage = "";
+
+      const handleEventBlock = (block: string) => {
+        const lines = block.split("\n");
+        let eventName = "message";
+        const dataLines: string[] = [];
+
+        for (const rawLine of lines) {
+          const line = rawLine.replace(/\r$/, "");
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length === 0) return;
+
+        let parsed: {
+          delta?: string;
+          reply?: string;
+          error?: string;
+          aborted?: boolean;
+          followUpPrompts?: string[];
+          sources?: CopilotGroundingSource[];
+        };
+        try {
+          parsed = JSON.parse(dataLines.join("\n"));
+        } catch {
+          return;
+        }
+
+        if (eventName === "chunk" && typeof parsed.delta === "string") {
+          setWaitingForFirstChunk(false);
+          streamedText += parsed.delta;
+
+          if (!hasCreatedAssistantBubble) {
+            hasCreatedAssistantBubble = true;
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: assistantMsgId,
+                role: "assistant",
+                content: streamedText,
+                isStreaming: true,
+              },
+            ]);
+          } else {
+            const snapshot = streamedText;
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId ? { ...m, content: snapshot } : m
+              )
+            );
+          }
+        } else if (eventName === "error") {
+          streamErrorMessage =
+            parsed.error ||
+            "NAYORA AI Copilot is temporarily unavailable. Please retry.";
+        } else if (eventName === "done") {
+          setWaitingForFirstChunk(false);
+          const finalContent = parsed.reply || streamedText;
+          if (!hasCreatedAssistantBubble && finalContent) {
+            hasCreatedAssistantBubble = true;
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: assistantMsgId,
+                role: "assistant",
+                content: finalContent,
+                isStreaming: false,
+                wasStopped: Boolean(parsed.aborted),
+                followUpPrompts: parsed.followUpPrompts,
+                sources: parsed.sources,
+              },
+            ]);
+          } else {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      content: finalContent,
+                      isStreaming: false,
+                      wasStopped: Boolean(parsed.aborted),
+                      followUpPrompts: parsed.followUpPrompts,
+                      sources: parsed.sources,
+                    }
+                  : m
+              )
+            );
+          }
+        }
+      };
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split("\n\n");
+        buffer = events.pop() ?? "";
+        for (const evt of events) {
+          if (evt.trim()) handleEventBlock(evt);
+        }
+      }
+
+      if (buffer.trim()) {
+        handleEventBlock(buffer);
+      }
+
+      if (streamErrorMessage) {
+        setWaitingForFirstChunk(false);
+        setMessages((prev) => [
+          ...prev.map((m) =>
+            m.id === assistantMsgId ? { ...m, isStreaming: false } : m
+          ),
+          {
+            id: `err-${Date.now()}`,
+            role: "assistant",
+            content: streamErrorMessage,
+            isError: true,
+            retryPayload: { actionType, text: customText },
+          },
+        ]);
+      } else if (hasCreatedAssistantBubble) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId ? { ...m, isStreaming: false } : m
+          )
+        );
+      }
+    } catch (err) {
+      setWaitingForFirstChunk(false);
+      const isAbort = err instanceof Error && err.name === "AbortError";
+      if (isAbort) {
+        if (hasCreatedAssistantBubble) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, isStreaming: false, wasStopped: true }
+                : m
+            )
+          );
+        }
+      } else {
+        if (hasCreatedAssistantBubble) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId ? { ...m, isStreaming: false } : m
+            )
+          );
+        }
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `err-${Date.now()}`,
+            role: "assistant",
+            content:
+              "NAYORA AI Copilot is temporarily unavailable. Check your connection and retry.",
+            isError: true,
+            retryPayload: { actionType, text: customText },
+          },
+        ]);
+      }
     } finally {
+      abortControllerRef.current = null;
+      setWaitingForFirstChunk(false);
       setSending(false);
     }
   };
@@ -415,7 +709,7 @@ export function CopilotClient({
               htmlFor="copilot-opp-select"
               className="block text-xs font-semibold uppercase tracking-wider text-[var(--ny-text-muted)]"
             >
-              Copilot Conversation Mode
+              Assistant Context
             </label>
             <select
               id="copilot-opp-select"
@@ -424,7 +718,7 @@ export function CopilotClient({
               className="nayora-input mt-2 w-full rounded-xl px-3 py-2 text-xs"
             >
               <option value="">
-                General NAYORA Assistant (Profile, Docs, Workspace)
+                General NAYORA AI Copilot (Profile, Docs, Workspace)
               </option>
               {opportunities.map((opp) => (
                 <option key={opp.id} value={opp.id}>
@@ -458,12 +752,11 @@ export function CopilotClient({
           ) : (
             <div className="rounded-xl border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] p-4 text-xs">
               <p className="font-semibold text-[var(--ny-accent-text)]">
-                General Workspace Mode Active
+                Workspace Guidance Active
               </p>
               <p className="mt-1 text-[var(--ny-text-secondary)]">
-                Ask about NAYORA features, how to boost profile match quality,
-                first-year/Diploma/ITI guidance, or Vault documents — or pick an
-                opportunity above.
+                Ask about eligible schemes, Vault documents, application
+                deadlines, or pick an opportunity above for rule-grounded answers.
               </p>
             </div>
           )}
@@ -515,39 +808,10 @@ export function CopilotClient({
             </div>
           )}
         </div>
-
-        {/* Live AI Status Card — displays LIVE GEMINI only after a real API response succeeds */}
-        <div className="nayora-panel rounded-2xl p-5 text-xs space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ny-text)]">
-              <ShieldCheck className="h-4 w-4 text-[var(--ny-accent-text)]" />
-              <span>AI Assistant Status</span>
-            </span>
-            <span
-              data-testid="copilot-status-badge"
-              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                liveVerifyStatus === "live_verified"
-                  ? "border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] text-[var(--ny-accent-text)]"
-                  : liveVerifyStatus === "error"
-                    ? "border border-[var(--ny-danger-border)] bg-[var(--ny-danger-soft)] text-[var(--ny-danger-text)]"
-                    : "border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] text-[var(--ny-gold-text)]"
-              }`}
-            >
-              {liveVerifyStatus === "live_verified"
-                ? "LIVE GEMINI"
-                : liveVerifyStatus === "error"
-                  ? "API Error"
-                  : liveVerifyStatus === "ready_pending"
-                    ? "Ready"
-                    : "Fallback Status"}
-            </span>
-          </div>
-          <p className="text-[var(--ny-text-muted)]">{liveProviderText}</p>
-        </div>
       </aside>
 
       {/* Right Interactive Chat Window */}
-      <section className="nayora-panel flex min-h-[540px] flex-col rounded-2xl lg:col-span-8">
+      <section className="nayora-panel flex min-h-[540px] max-h-[760px] flex-col rounded-2xl lg:col-span-8">
         {/* Chat Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ny-border)] px-5 py-4">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -556,7 +820,7 @@ export function CopilotClient({
             </div>
             <div className="min-w-0">
               <p className="font-display text-sm font-bold text-[var(--ny-text)]">
-                NAYORA Copilot
+                NAYORA AI Copilot
               </p>
               <p className="truncate text-[11px] text-[var(--ny-text-muted)]">
                 Context:{" "}
@@ -570,12 +834,24 @@ export function CopilotClient({
           </div>
 
           <div className="flex items-center gap-2">
+            {sending && (
+              <button
+                type="button"
+                onClick={handleStopGenerating}
+                data-testid="copilot-stop-button"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--ny-danger-border)] bg-[var(--ny-danger-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--ny-danger-text)] hover:opacity-90"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span>Stop Generating</span>
+              </button>
+            )}
             {messages.length > 0 && (
               <button
                 type="button"
+                disabled={sending}
                 onClick={handleClear}
                 data-testid="copilot-reset-button"
-                className="nayora-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium"
+                className="nayora-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium disabled:opacity-50"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 <span>New Chat</span>
@@ -585,7 +861,11 @@ export function CopilotClient({
         </div>
 
         {/* Message List */}
-        <div className="flex-1 space-y-4 overflow-y-auto p-5">
+        <div
+          ref={scrollContainerRef}
+          onScroll={handleChatScroll}
+          className="flex-1 space-y-4 overflow-y-auto p-5"
+        >
           {messages.length === 0 ? (
             <div className="space-y-5 py-6">
               <div className="mx-auto max-w-lg text-center">
@@ -594,8 +874,8 @@ export function CopilotClient({
                   Ask anything about opportunities, eligibility, or applications
                 </h2>
                 <p className="mt-1 text-xs text-[var(--ny-text-muted)]">
-                  Copilot reads your current context transparently and separates
-                  opportunity criteria from personal guesses.
+                  NAYORA AI Copilot reads your profile and catalog transparently
+                  without inventing schemes, deadlines, or rules.
                 </p>
               </div>
 
@@ -624,7 +904,7 @@ export function CopilotClient({
                 }`}
               >
                 <div
-                  className={`max-w-[90%] rounded-2xl p-4 text-xs sm:text-sm ${
+                  className={`max-w-[92%] rounded-2xl p-4 text-xs sm:text-sm ${
                     m.role === "user"
                       ? "bg-[var(--ny-accent)] text-[var(--ny-accent-ink)] font-medium"
                       : m.isError
@@ -638,7 +918,7 @@ export function CopilotClient({
                     <div className="space-y-2">
                       <div className="flex items-center gap-1.5 font-semibold">
                         <AlertCircle className="h-4 w-4 shrink-0" />
-                        <span>Response Interrupted</span>
+                        <span>Unable to Complete Response</span>
                       </div>
                       <p>{m.content}</p>
                       {m.retryPayload && (
@@ -661,8 +941,16 @@ export function CopilotClient({
                   ) : (
                     <div className="space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ny-border)] pb-2">
-                        <span className="font-mono-code text-[10px] uppercase tracking-wider text-[var(--ny-gold-text)]">
-                          {m.providerLabel || "NAYORA Copilot"}
+                        <span className="inline-flex items-center gap-1.5 font-mono-code text-[10px] font-semibold uppercase tracking-wider text-[var(--ny-accent-text)]">
+                          <span>NAYORA AI Copilot</span>
+                          {m.isStreaming && (
+                            <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--ny-accent)]" />
+                          )}
+                          {m.wasStopped && (
+                            <span className="text-[var(--ny-text-muted)]">
+                              · Stopped
+                            </span>
+                          )}
                         </span>
                         <button
                           type="button"
@@ -687,7 +975,7 @@ export function CopilotClient({
                         {renderFormattedText(m.content)}
                       </div>
 
-                      {m.sources && m.sources.length > 0 && (
+                      {!m.isStreaming && m.sources && m.sources.length > 0 && (
                         <div className="mt-3 space-y-1.5 border-t border-[var(--ny-border)] pt-2.5">
                           <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ny-text-muted)]">
                             Sources Referenced
@@ -718,28 +1006,30 @@ export function CopilotClient({
                         </div>
                       )}
 
-                      {m.followUpPrompts && m.followUpPrompts.length > 0 && (
-                        <div className="mt-3 space-y-1.5 border-t border-[var(--ny-border)] pt-2.5">
-                          <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ny-text-muted)]">
-                            Suggested Follow-ups
-                          </p>
-                          <div className="flex flex-wrap gap-1.5">
-                            {m.followUpPrompts.map((fp) => (
-                              <button
-                                key={fp}
-                                type="button"
-                                disabled={sending}
-                                onClick={() =>
-                                  sendCopilotAction("custom_question", fp, true)
-                                }
-                                className="rounded-lg border border-[var(--ny-border-strong)] bg-[var(--ny-surface)] px-2.5 py-1 text-[11px] text-[var(--ny-text-secondary)] hover:border-[var(--ny-accent-border)] hover:text-[var(--ny-accent-text)]"
-                              >
-                                {fp}
-                              </button>
-                            ))}
+                      {!m.isStreaming &&
+                        m.followUpPrompts &&
+                        m.followUpPrompts.length > 0 && (
+                          <div className="mt-3 space-y-1.5 border-t border-[var(--ny-border)] pt-2.5">
+                            <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ny-text-muted)]">
+                              Suggested Follow-ups
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {m.followUpPrompts.map((fp) => (
+                                <button
+                                  key={fp}
+                                  type="button"
+                                  disabled={sending}
+                                  onClick={() =>
+                                    sendCopilotAction("custom_question", fp, true)
+                                  }
+                                  className="rounded-lg border border-[var(--ny-border-strong)] bg-[var(--ny-surface)] px-2.5 py-1 text-[11px] text-[var(--ny-text-secondary)] hover:border-[var(--ny-accent-border)] hover:text-[var(--ny-accent-text)]"
+                                >
+                                  {fp}
+                                </button>
+                              ))}
+                            </div>
                           </div>
-                        </div>
-                      )}
+                        )}
                     </div>
                   )}
                 </div>
@@ -747,8 +1037,8 @@ export function CopilotClient({
             ))
           )}
 
-          {sending && (
-            <div className="flex justify-start">
+          {waitingForFirstChunk && (
+            <div className="flex justify-start" data-testid="copilot-thinking">
               <div className="inline-flex items-center gap-2 rounded-2xl border border-[var(--ny-border)] bg-[var(--ny-surface-alt)] px-4 py-3 text-xs text-[var(--ny-text-muted)]">
                 <span className="inline-flex gap-1">
                   <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--ny-accent)]" />
@@ -761,7 +1051,7 @@ export function CopilotClient({
                     style={{ animationDelay: "240ms" }}
                   />
                 </span>
-                <span>NAYORA Copilot is thinking...</span>
+                <span>NAYORA is thinking...</span>
               </div>
             </div>
           )}
@@ -782,20 +1072,31 @@ export function CopilotClient({
               disabled={sending}
               placeholder={
                 selectedOpp
-                  ? `Ask about ${selectedOpp.title} (deadline, documents, eligibility)...`
-                  : "Ask NAYORA Copilot anything (English or Hinglish)..."
+                  ? `Ask NAYORA AI Copilot about ${selectedOpp.title}...`
+                  : "Ask NAYORA AI Copilot anything (English or Hinglish)..."
               }
-              aria-label="Ask AI Opportunity Copilot"
+              aria-label="Ask NAYORA AI Copilot"
               className="nayora-input flex-1 rounded-xl px-4 py-2.5 text-sm"
             />
-            <button
-              type="submit"
-              disabled={sending || !input.trim()}
-              className="nayora-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm disabled:opacity-50"
-            >
-              <Send className="h-4 w-4" />
-              <span className="hidden sm:inline">Send</span>
-            </button>
+            {sending ? (
+              <button
+                type="button"
+                onClick={handleStopGenerating}
+                className="nayora-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold text-[var(--ny-danger-text)]"
+              >
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span className="hidden sm:inline">Stop</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                className="nayora-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-sm disabled:opacity-50"
+              >
+                <Send className="h-4 w-4" />
+                <span className="hidden sm:inline">Send</span>
+              </button>
+            )}
           </div>
           {input.length > 900 && (
             <p className="mt-1 text-right text-[11px] text-[var(--ny-text-muted)]">
@@ -809,8 +1110,9 @@ export function CopilotClient({
               </span>
               <button
                 type="button"
+                disabled={sending}
                 onClick={handleClear}
-                className="inline-flex items-center gap-1 hover:text-[var(--ny-danger-text)]"
+                className="inline-flex items-center gap-1 hover:text-[var(--ny-danger-text)] disabled:opacity-50"
               >
                 <Trash2 className="h-3 w-3" />
                 <span>Clear history</span>

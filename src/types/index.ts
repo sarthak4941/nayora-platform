@@ -77,8 +77,11 @@ export type TaskCategory =
 export interface UserAccount {
   id: string;
   email: string;
+  phone?: string | null;
   displayName: string;
   isDemo: boolean;
+  emailVerified?: boolean;
+  phoneVerified?: boolean;
   role?: "student" | "admin";
   createdAt: string;
 }
