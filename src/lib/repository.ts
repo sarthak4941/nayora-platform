@@ -1,7 +1,15 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { getDb, hashPasswordSync, verifyPasswordSync } from "./db.ts";
+import {
+  canEnsureWritableDir,
+  getDb,
+  getDbStorageInfo,
+  hashPasswordSync,
+  isServerlessRuntime,
+  verifyPasswordSync,
+} from "./db.ts";
 import {
   evaluateEligibility,
   normalizeGpaToPercent,
@@ -1053,14 +1061,31 @@ export function evaluateAllOpportunitiesForProfile(
 }
 
 export function getUploadStorageRoot(): string {
-  if (process.env.NAYORA_UPLOAD_DIR?.trim()) {
-    return path.resolve(process.env.NAYORA_UPLOAD_DIR.trim());
+  const configuredUploadDir = process.env.NAYORA_UPLOAD_DIR?.trim();
+  if (configuredUploadDir) {
+    if (path.isAbsolute(configuredUploadDir)) {
+      if (canEnsureWritableDir(configuredUploadDir)) {
+        return configuredUploadDir;
+      }
+    } else if (!isServerlessRuntime()) {
+      const localUploadDir = path.join(process.cwd(), configuredUploadDir);
+      if (canEnsureWritableDir(localUploadDir)) {
+        return localUploadDir;
+      }
+    }
   }
-  const dbPath = process.env.NAYORA_DB_PATH?.trim();
+
+  const { dbPath } = getDbStorageInfo();
   if (dbPath && dbPath !== ":memory:") {
-    return path.join(path.dirname(path.resolve(dbPath)), "uploads");
+    const siblingUploads = path.join(path.dirname(dbPath), "uploads");
+    if (canEnsureWritableDir(siblingUploads)) {
+      return siblingUploads;
+    }
   }
-  return path.join(process.cwd(), "data", "uploads");
+
+  const tmpUploads = path.join(os.tmpdir(), "nayora-data", "uploads");
+  canEnsureWritableDir(tmpUploads);
+  return tmpUploads;
 }
 
 export function addApplicationTimelineEvent(

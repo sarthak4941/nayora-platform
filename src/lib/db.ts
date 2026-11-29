@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import {
@@ -29,9 +30,16 @@ export interface SqliteDatabase {
   close: () => void;
 }
 
+export type DbStorageMode =
+  | "persistent_local"
+  | "ephemeral_serverless_tmp"
+  | "in_memory";
+
 const globalForDb = globalThis as unknown as {
   __nayoraDb?: SqliteDatabase;
   __nayoraDbPath?: string;
+  __nayoraDbMode?: DbStorageMode;
+  __nayoraStorageWarned?: boolean;
 };
 
 export function hashPasswordSync(password: string): string {
@@ -53,16 +61,119 @@ export function verifyPasswordSync(
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 
-function getResolvedDbPath(): string {
-  const configured = process.env.NAYORA_DB_PATH?.trim();
-  if (configured) {
-    return configured === ":memory:"
-      ? ":memory:"
-      : path.isAbsolute(configured)
-        ? configured
-        : path.join(process.cwd(), configured);
+export function isServerlessRuntime(): boolean {
+  return Boolean(
+    process.env.VERCEL ||
+      process.env.VERCEL_ENV ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.NOW_REGION
+  );
+}
+
+export function canEnsureWritableDir(dirPath: string): boolean {
+  try {
+    if (!fs.existsSync(dirPath)) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+    fs.accessSync(dirPath, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
   }
-  return path.join(process.cwd(), "data", "nayora.db");
+}
+
+export function resolveDbTarget(): {
+  dbPath: string;
+  mode: DbStorageMode;
+  isServerless: boolean;
+} {
+  const isServerless = isServerlessRuntime();
+  const configured = process.env.NAYORA_DB_PATH?.trim();
+
+  if (configured === ":memory:") {
+    return { dbPath: ":memory:", mode: "in_memory", isServerless };
+  }
+
+  const tmpFallbackPath = path.join(os.tmpdir(), "nayora-data", "nayora.db");
+
+  if (configured) {
+    if (path.isAbsolute(configured)) {
+      if (canEnsureWritableDir(path.dirname(configured))) {
+        const isTmpPath = path
+          .resolve(configured)
+          .startsWith(path.resolve(os.tmpdir()) + path.sep);
+        return {
+          dbPath: configured,
+          mode:
+            isServerless && isTmpPath
+              ? "ephemeral_serverless_tmp"
+              : "persistent_local",
+          isServerless,
+        };
+      }
+      // Explicitly configured directory is read-only (e.g., /var/task/data)
+      if (canEnsureWritableDir(path.dirname(tmpFallbackPath))) {
+        return {
+          dbPath: tmpFallbackPath,
+          mode: "ephemeral_serverless_tmp",
+          isServerless,
+        };
+      }
+    } else if (!isServerless) {
+      const resolvedRelative = path.join(process.cwd(), configured);
+      if (canEnsureWritableDir(path.dirname(resolvedRelative))) {
+        return {
+          dbPath: resolvedRelative,
+          mode: "persistent_local",
+          isServerless,
+        };
+      }
+    }
+
+    // Relative NAYORA_DB_PATH on serverless or read-only app root -> /tmp/nayora-data/<file>
+    const safeFileName = path.basename(configured) || "nayora.db";
+    const serverlessConfiguredPath = path.join(
+      os.tmpdir(),
+      "nayora-data",
+      safeFileName
+    );
+    canEnsureWritableDir(path.dirname(serverlessConfiguredPath));
+    return {
+      dbPath: serverlessConfiguredPath,
+      mode: "ephemeral_serverless_tmp",
+      isServerless,
+    };
+  }
+
+  const localDefaultPath = path.join(process.cwd(), "data", "nayora.db");
+  if (!isServerless && canEnsureWritableDir(path.dirname(localDefaultPath))) {
+    return {
+      dbPath: localDefaultPath,
+      mode: "persistent_local",
+      isServerless,
+    };
+  }
+
+  canEnsureWritableDir(path.dirname(tmpFallbackPath));
+  return {
+    dbPath: tmpFallbackPath,
+    mode: "ephemeral_serverless_tmp",
+    isServerless,
+  };
+}
+
+export function getDbStorageInfo(): {
+  dbPath: string;
+  mode: DbStorageMode;
+  isServerless: boolean;
+  persistentAcrossDeploys: boolean;
+} {
+  const resolved = resolveDbTarget();
+  return {
+    ...resolved,
+    persistentAcrossDeploys:
+      resolved.mode === "persistent_local" && !resolved.isServerless,
+  };
 }
 
 function ensureColumn(
@@ -664,25 +775,65 @@ function initExtendedSchema(db: SqliteDatabase) {
 }
 
 export function getDb(): SqliteDatabase {
-  const dbPath = getResolvedDbPath();
+  const { dbPath, mode, isServerless } = resolveDbTarget();
   if (globalForDb.__nayoraDb && globalForDb.__nayoraDbPath === dbPath) {
     return globalForDb.__nayoraDb;
   }
 
   if (dbPath !== ":memory:") {
-    const dir = path.dirname(dbPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+    canEnsureWritableDir(path.dirname(dbPath));
+
+    // Preserve pre-bundled read-only snapshot if one exists under process.cwd()/data/nayora.db
+    const bundledSnapshot = path.join(process.cwd(), "data", "nayora.db");
+    if (
+      path.resolve(dbPath) !== path.resolve(bundledSnapshot) &&
+      !fs.existsSync(dbPath) &&
+      fs.existsSync(bundledSnapshot)
+    ) {
+      try {
+        fs.copyFileSync(bundledSnapshot, dbPath);
+      } catch {
+        // Proceed cleanly to fresh schema + seed initialization
+      }
     }
   }
 
+  if (
+    mode === "ephemeral_serverless_tmp" &&
+    !globalForDb.__nayoraStorageWarned
+  ) {
+    globalForDb.__nayoraStorageWarned = true;
+    console.warn(
+      `[NAYORA] Serverless/read-only filesystem detected (isServerless=${isServerless}). Using writable ephemeral /tmp SQLite storage because /var/task/data is read-only. Data written to /tmp is not persistent across cold starts; configure a hosted database (e.g. Turso/LibSQL) and object storage for durable production persistence.`
+    );
+  }
+
   const db = new DatabaseSync(dbPath);
+  try {
+    db.exec("PRAGMA busy_timeout = 5000;");
+  } catch {
+    // Ignore pragma errors if unsupported
+  }
+
   initSchema(db);
   initExtendedSchema(db);
-  seedDatabase(db);
+
+  try {
+    db.exec("BEGIN IMMEDIATE;");
+    seedDatabase(db);
+    db.exec("COMMIT;");
+  } catch (err) {
+    try {
+      db.exec("ROLLBACK;");
+    } catch {
+      // ignore rollback errors
+    }
+    throw err;
+  }
 
   globalForDb.__nayoraDb = db;
   globalForDb.__nayoraDbPath = dbPath;
+  globalForDb.__nayoraDbMode = mode;
   return db;
 }
 
@@ -696,4 +847,5 @@ export function resetDbCacheForTests() {
   }
   globalForDb.__nayoraDb = undefined;
   globalForDb.__nayoraDbPath = undefined;
+  globalForDb.__nayoraDbMode = undefined;
 }

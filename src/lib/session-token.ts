@@ -2,12 +2,27 @@ import crypto from "node:crypto";
 
 const globalSecretHolder = globalThis as unknown as {
   __nayoraEphemeralSecret?: string;
+  __nayoraSecretWarned?: boolean;
 };
+
+export function isSessionSecretConfigured(): boolean {
+  const envSecret = process.env.SESSION_SECRET?.trim();
+  return Boolean(envSecret && envSecret.length >= 16);
+}
 
 function getSessionSecret(): string {
   const envSecret = process.env.SESSION_SECRET?.trim();
   if (envSecret && envSecret.length >= 16) {
     return envSecret;
+  }
+  if (
+    process.env.NODE_ENV === "production" &&
+    !globalSecretHolder.__nayoraSecretWarned
+  ) {
+    globalSecretHolder.__nayoraSecretWarned = true;
+    console.warn(
+      "[NAYORA] SESSION_SECRET is missing or shorter than 16 characters in production. Set a strong SESSION_SECRET environment variable for secure session signing."
+    );
   }
   if (!globalSecretHolder.__nayoraEphemeralSecret) {
     globalSecretHolder.__nayoraEphemeralSecret = crypto

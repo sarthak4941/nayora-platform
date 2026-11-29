@@ -16,8 +16,10 @@ import {
 } from "../src/lib/eligibility.ts";
 import {
   getDb,
+  getDbStorageInfo,
   hashPasswordSync,
   resetDbCacheForTests,
+  resolveDbTarget,
   verifyPasswordSync,
 } from "../src/lib/db.ts";
 import {
@@ -30,6 +32,7 @@ import {
   getAllOpportunities,
   getApplicationForUser,
   getOpportunityBySlugOrId,
+  getUploadStorageRoot,
   getUserDocumentWithPath,
   getUserPreferences,
   listApplications,
@@ -379,6 +382,61 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
       if (savedGoogle) process.env.GOOGLE_API_KEY = savedGoogle;
       if (savedOpenAi) process.env.OPENAI_API_KEY = savedOpenAi;
       deleteUserDocument(owner.id, doc.id);
+    }
+  });
+
+  it("resolves writable serverless tmp storage instead of failing on /var/task/data when VERCEL=1", () => {
+    const savedVercel = process.env.VERCEL;
+    const savedDbPath = process.env.NAYORA_DB_PATH;
+    const savedUploadDir = process.env.NAYORA_UPLOAD_DIR;
+    const simDir = path.join(
+      os.tmpdir(),
+      `nayora-serverless-sim-${Date.now()}`
+    );
+
+    try {
+      resetDbCacheForTests();
+      process.env.VERCEL = "1";
+      delete process.env.NAYORA_DB_PATH;
+      delete process.env.NAYORA_UPLOAD_DIR;
+
+      const unsetTarget = resolveDbTarget();
+      assert.equal(unsetTarget.mode, "ephemeral_serverless_tmp");
+      assert.equal(unsetTarget.isServerless, true);
+      assert.ok(unsetTarget.dbPath.startsWith(path.resolve(os.tmpdir())));
+      assert.equal(unsetTarget.dbPath.includes("/var/task/data"), false);
+
+      process.env.NAYORA_DB_PATH = "./data/nayora.db";
+      const relativeTarget = resolveDbTarget();
+      assert.equal(relativeTarget.mode, "ephemeral_serverless_tmp");
+      assert.ok(relativeTarget.dbPath.startsWith(path.resolve(os.tmpdir())));
+      assert.equal(relativeTarget.dbPath.includes("/var/task/data"), false);
+
+      process.env.NAYORA_DB_PATH = "/var/task/data/nayora.db";
+      const readOnlyTarget = resolveDbTarget();
+      assert.equal(readOnlyTarget.mode, "ephemeral_serverless_tmp");
+      assert.ok(readOnlyTarget.dbPath.startsWith(path.resolve(os.tmpdir())));
+
+      const uploadRoot = getUploadStorageRoot();
+      assert.ok(uploadRoot.startsWith(path.resolve(os.tmpdir())));
+      assert.equal(uploadRoot.includes("/var/task/data"), false);
+
+      // Verify full DB schema + opportunity seed works in simulated Vercel tmp dir
+      process.env.NAYORA_DB_PATH = path.join(simDir, "nayora.db");
+      resetDbCacheForTests();
+      const storageInfo = getDbStorageInfo();
+      assert.equal(storageInfo.mode, "ephemeral_serverless_tmp");
+      assert.equal(storageInfo.persistentAcrossDeploys, false);
+      assert.equal(getAllOpportunities().length, SEED_OPPORTUNITIES.length);
+    } finally {
+      resetDbCacheForTests();
+      if (savedVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = savedVercel;
+      if (savedDbPath === undefined) delete process.env.NAYORA_DB_PATH;
+      else process.env.NAYORA_DB_PATH = savedDbPath;
+      if (savedUploadDir === undefined) delete process.env.NAYORA_UPLOAD_DIR;
+      else process.env.NAYORA_UPLOAD_DIR = savedUploadDir;
+      fs.rmSync(simDir, { recursive: true, force: true });
     }
   });
 });
