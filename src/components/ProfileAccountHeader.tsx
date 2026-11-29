@@ -1,0 +1,70 @@
+"use client";
+
+import React from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { LogOut, Shield, SlidersHorizontal } from "lucide-react";
+import type { UserAccount } from "@/types";
+import { useSession } from "./SessionProvider";
+
+export function ProfileAccountHeader({ user }: { user: UserAccount }) {
+  const router = useRouter();
+  const { activateDemoAccount, logout } = useSession();
+
+  return (
+    <div className="mt-8 nayora-panel flex flex-wrap items-center justify-between gap-4 rounded-xl p-5">
+      <div className="flex items-center gap-3">
+        <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] text-[var(--ny-accent-text)]">
+          <Shield className="h-5 w-5" />
+        </div>
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-display text-base font-bold text-[var(--ny-text)]">
+              {user.displayName}
+            </span>
+            {user.isDemo && (
+              <span className="rounded border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] px-2 py-0.5 font-mono-code text-[10px] font-semibold uppercase tracking-wider text-[var(--ny-gold-text)]">
+                Demo Account
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-[var(--ny-text-muted)]">{user.email}</p>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Link
+          href="/preferences"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ny-border-strong)] bg-[var(--ny-surface-alt)] px-3 py-1.5 text-xs font-medium text-[var(--ny-text-secondary)] hover:border-[var(--ny-accent-border)] hover:text-[var(--ny-accent-text)]"
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+          <span>Preferences</span>
+        </Link>
+        {!user.isDemo && (
+          <button
+            type="button"
+            onClick={async () => {
+              const ok = await activateDemoAccount();
+              if (ok) router.refresh();
+            }}
+            className="rounded-lg border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--ny-gold-text)] hover:opacity-90"
+          >
+            Switch to Demo Student
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={async () => {
+            await logout();
+            router.push("/auth");
+            router.refresh();
+          }}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--ny-border-strong)] bg-[var(--ny-surface-alt)] px-3 py-1.5 text-xs font-medium text-[var(--ny-text-secondary)] hover:border-[var(--ny-danger-border)] hover:text-[var(--ny-danger-text)]"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          <span>Sign Out</span>
+        </button>
+      </div>
+    </div>
+  );
+}

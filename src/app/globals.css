@@ -1,0 +1,397 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   NAYORA DESIGN SYSTEM — WARM IVORY × GRAPHITE × MUTED TEAL × SOFT BRASS
+   ========================================================================== */
+
+:root,
+[data-theme="cream"] {
+  color-scheme: light;
+
+  /* Exact Studio Tokens */
+  --ny-bg: #f3f0e7;
+  --ny-bg-deep: #e6e1d5;
+  --ny-bg-subtle: #ede9df;
+  --ny-surface: #faf9f5;
+  --ny-surface-solid: #faf9f5;
+  --ny-surface-alt: #eae6dc;
+  --ny-surface-elevated: #e1dcd0;
+  --ny-surface-glass: #faf9f5;
+  --ny-surface-glass-end: #faf9f5;
+  --ny-nav-bg: rgba(250, 249, 245, 0.94);
+  --ny-input: #faf9f5;
+
+  /* Graphite Ink & Slate Secondary Typography */
+  --ny-text: #202a32;
+  --ny-text-secondary: #3d484d;
+  --ny-text-muted: #66716f;
+
+  /* Hairline Architectural Borders */
+  --ny-border: #ddd9cf;
+  --ny-border-strong: #ccc6b9;
+
+  /* Muted Teal Interactive Accent (#56877D) */
+  --ny-accent: #56877d;
+  --ny-accent-hover: #47746b;
+  --ny-accent-ink: #faf9f5;
+  --ny-accent-text: #3f6d64;
+  --ny-accent-soft: rgba(86, 135, 125, 0.11);
+  --ny-accent-border: rgba(86, 135, 125, 0.34);
+
+  /* Soft Brass Accent (#D8B66A) */
+  --ny-gold: #d8b66a;
+  --ny-gold-ink: #202a32;
+  --ny-gold-text: #83621c;
+  --ny-gold-soft: rgba(216, 182, 106, 0.18);
+  --ny-gold-border: rgba(216, 182, 106, 0.5);
+
+  /* Semantic Statuses */
+  --ny-danger-text: #9f3535;
+  --ny-danger-soft: rgba(159, 53, 53, 0.08);
+  --ny-danger-border: rgba(159, 53, 53, 0.25);
+
+  --ny-info-text: #335c75;
+  --ny-info-soft: rgba(51, 92, 117, 0.09);
+  --ny-info-border: rgba(51, 92, 117, 0.25);
+
+  /* Restrained Architectural Shadows */
+  --ny-shadow: 0 1px 2px rgba(32, 42, 50, 0.04), 0 8px 22px rgba(32, 42, 50, 0.035);
+  --ny-shadow-sm: 0 1px 2px rgba(32, 42, 50, 0.04);
+
+  /* Contrasting Showcase Band */
+  --ny-band-bg: #202a32;
+  --ny-band-card: #28343e;
+  --ny-band-border: rgba(250, 249, 245, 0.12);
+  --ny-band-text: #faf9f5;
+  --ny-band-muted: #c9c7be;
+  --ny-band-accent: #d8b66a;
+
+  /* Background Language SVG Tokens */
+  --ny-grain-dot: rgba(32, 42, 50, 0.045);
+  --ny-grain-tick: rgba(102, 113, 111, 0.045);
+  --ny-pathway-primary: rgba(86, 135, 125, 0.16);
+  --ny-pathway-secondary: rgba(102, 113, 111, 0.12);
+  --ny-pathway-brass: rgba(180, 140, 58, 0.34);
+  --ny-pathway-node: rgba(86, 135, 125, 0.32);
+  --ny-contour-grid: rgba(32, 42, 50, 0.035);
+  --ny-atmosphere-img: linear-gradient(180deg, #f6f4ec 0%, #f3f0e7 46%, #eeebe0 100%);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --ny-bg: #f6f6f2;
+  --ny-bg-deep: #ebebe5;
+  --ny-bg-subtle: #efefe9;
+  --ny-surface: #ffffff;
+  --ny-surface-solid: #ffffff;
+  --ny-surface-alt: #f0efe9;
+  --ny-surface-elevated: #e6e4dc;
+  --ny-surface-glass: #ffffff;
+  --ny-surface-glass-end: #ffffff;
+  --ny-nav-bg: rgba(255, 255, 255, 0.94);
+  --ny-input: #ffffff;
+
+  --ny-text: #1c252c;
+  --ny-text-secondary: #3b464b;
+  --ny-text-muted: #5d6766;
+
+  --ny-border: #e1dfd7;
+  --ny-border-strong: #cfccc2;
+
+  --ny-accent: #4e7d73;
+  --ny-accent-hover: #406a61;
+  --ny-accent-ink: #ffffff;
+  --ny-accent-text: #3b665e;
+  --ny-accent-soft: rgba(78, 125, 115, 0.09);
+  --ny-accent-border: rgba(78, 125, 115, 0.28);
+
+  --ny-gold: #c9a65a;
+  --ny-gold-ink: #1c252c;
+  --ny-gold-text: #7c5c19;
+  --ny-gold-soft: rgba(201, 166, 90, 0.14);
+  --ny-gold-border: rgba(201, 166, 90, 0.42);
+
+  --ny-danger-text: #a12f2f;
+  --ny-danger-soft: rgba(161, 47, 47, 0.07);
+  --ny-danger-border: rgba(161, 47, 47, 0.24);
+
+  --ny-info-text: #2f5770;
+  --ny-info-soft: rgba(47, 87, 112, 0.08);
+  --ny-info-border: rgba(47, 87, 112, 0.24);
+
+  --ny-shadow: 0 1px 2px rgba(28, 37, 44, 0.04), 0 8px 20px rgba(28, 37, 44, 0.03);
+  --ny-shadow-sm: 0 1px 2px rgba(28, 37, 44, 0.04);
+
+  --ny-band-bg: #202a32;
+  --ny-band-card: #28343e;
+  --ny-band-border: rgba(255, 255, 255, 0.12);
+  --ny-band-text: #faf9f5;
+  --ny-band-muted: #c8c6be;
+  --ny-band-accent: #d8b66a;
+
+  --ny-grain-dot: rgba(28, 37, 44, 0.035);
+  --ny-grain-tick: rgba(93, 103, 102, 0.04);
+  --ny-pathway-primary: rgba(78, 125, 115, 0.13);
+  --ny-pathway-secondary: rgba(93, 103, 102, 0.1);
+  --ny-pathway-brass: rgba(166, 129, 54, 0.28);
+  --ny-pathway-node: rgba(78, 125, 115, 0.26);
+  --ny-contour-grid: rgba(28, 37, 44, 0.03);
+  --ny-atmosphere-img: linear-gradient(180deg, #fafaf7 0%, #f6f6f2 52%, #f1f0ea 100%);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --ny-bg: #121a24;
+  --ny-bg-deep: #0c121a;
+  --ny-bg-subtle: #151f2b;
+  --ny-surface: #192330;
+  --ny-surface-solid: #192330;
+  --ny-surface-alt: #131c27;
+  --ny-surface-elevated: #222f3f;
+  --ny-surface-glass: #192330;
+  --ny-surface-glass-end: #16202c;
+  --ny-nav-bg: rgba(18, 26, 36, 0.94);
+  --ny-input: #131c27;
+
+  --ny-text: #f3f0e7;
+  --ny-text-secondary: #ced2cc;
+  --ny-text-muted: #98a29f;
+
+  --ny-border: #273342;
+  --ny-border-strong: #364455;
+
+  --ny-accent: #689e93;
+  --ny-accent-hover: #79b1a5;
+  --ny-accent-ink: #121a24;
+  --ny-accent-text: #8cc2b7;
+  --ny-accent-soft: rgba(104, 158, 147, 0.14);
+  --ny-accent-border: rgba(104, 158, 147, 0.34);
+
+  --ny-gold: #d8b66a;
+  --ny-gold-ink: #121a24;
+  --ny-gold-text: #e3c786;
+  --ny-gold-soft: rgba(216, 182, 106, 0.14);
+  --ny-gold-border: rgba(216, 182, 106, 0.34);
+
+  --ny-danger-text: #f2a1a1;
+  --ny-danger-soft: rgba(220, 90, 90, 0.14);
+  --ny-danger-border: rgba(220, 90, 90, 0.32);
+
+  --ny-info-text: #9ec4dc;
+  --ny-info-soft: rgba(116, 165, 198, 0.13);
+  --ny-info-border: rgba(116, 165, 198, 0.3);
+
+  --ny-shadow: 0 2px 6px rgba(4, 8, 14, 0.25), 0 12px 28px rgba(4, 8, 14, 0.22);
+  --ny-shadow-sm: 0 2px 8px rgba(4, 8, 14, 0.2);
+
+  --ny-band-bg: #eae6dc;
+  --ny-band-card: #faf9f5;
+  --ny-band-border: #ddd9cf;
+  --ny-band-text: #202a32;
+  --ny-band-muted: #66716f;
+  --ny-band-accent: #56877d;
+
+  --ny-grain-dot: rgba(243, 240, 231, 0.035);
+  --ny-grain-tick: rgba(152, 162, 159, 0.045);
+  --ny-pathway-primary: rgba(104, 158, 147, 0.16);
+  --ny-pathway-secondary: rgba(152, 162, 159, 0.11);
+  --ny-pathway-brass: rgba(216, 182, 106, 0.28);
+  --ny-pathway-node: rgba(104, 158, 147, 0.28);
+  --ny-contour-grid: rgba(243, 240, 231, 0.03);
+  --ny-atmosphere-img: linear-gradient(180deg, #101720 0%, #121a24 46%, #0f1620 100%);
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--ny-bg);
+  color: var(--ny-text);
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+body {
+  background-color: var(--ny-bg);
+  color: var(--ny-text);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-display {
+  font-family: "Plus Jakarta Sans", "Inter", sans-serif;
+}
+
+.font-mono-code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Signature NAYORA Background Atmosphere */
+.nayora-atmosphere {
+  position: relative;
+  background-color: var(--ny-bg);
+  background-image: var(--ny-atmosphere-img);
+}
+
+.nayora-pathway-grid {
+  background-image:
+    linear-gradient(to right, var(--ny-contour-grid) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--ny-contour-grid) 1px, transparent 1px);
+  background-size: 64px 64px;
+}
+
+.nayora-grain {
+  background-image: radial-gradient(var(--ny-grain-dot) 0.75px, transparent 0.75px);
+  background-size: 20px 20px;
+}
+
+.nayora-ivory-band {
+  background-color: var(--ny-band-bg);
+  color: var(--ny-band-text);
+}
+
+.nayora-panel {
+  background-color: var(--ny-surface);
+  border: 1px solid var(--ny-border);
+  box-shadow: var(--ny-shadow);
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.nayora-panel-hover {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 200ms ease, box-shadow 200ms ease;
+}
+
+.nayora-panel-hover:hover {
+  transform: translateY(-2px);
+  border-color: var(--ny-accent-border);
+  box-shadow: 0 4px 12px rgba(32, 42, 50, 0.06), 0 12px 26px rgba(32, 42, 50, 0.05);
+}
+
+.nayora-subcard {
+  background-color: var(--ny-surface-alt);
+  border: 1px solid var(--ny-border);
+}
+
+.nayora-input {
+  background-color: var(--ny-input);
+  color: var(--ny-text);
+  border: 1px solid var(--ny-border-strong);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.nayora-input::placeholder {
+  color: var(--ny-text-muted);
+}
+
+.nayora-input:focus {
+  outline: none;
+  border-color: var(--ny-accent);
+  box-shadow: 0 0 0 3px var(--ny-accent-soft);
+}
+
+.nayora-btn-primary {
+  background-color: var(--ny-accent);
+  color: var(--ny-accent-ink);
+  font-weight: 600;
+  box-shadow: var(--ny-shadow-sm);
+  transition: background-color 160ms ease, transform 140ms ease, box-shadow 160ms ease;
+}
+
+.nayora-btn-primary:hover:not(:disabled) {
+  background-color: var(--ny-accent-hover);
+}
+
+.nayora-btn-primary:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.nayora-btn-secondary {
+  background-color: var(--ny-surface);
+  color: var(--ny-text);
+  border: 1px solid var(--ny-border-strong);
+  transition: border-color 160ms ease, color 160ms ease, background-color 160ms ease;
+}
+
+.nayora-btn-secondary:hover:not(:disabled) {
+  background-color: var(--ny-surface-alt);
+  border-color: var(--ny-accent-border);
+  color: var(--ny-accent-text);
+}
+
+/* Crisp Graphite contrast frame preserving untouched #42E3CE/#F5B85B logo strokes */
+.nayora-logo-frame {
+  border-radius: 0.6rem;
+  transition: background-color 180ms ease;
+}
+
+[data-theme="light"] .nayora-logo-frame,
+[data-theme="cream"] .nayora-logo-frame {
+  background-color: #202a32;
+  padding: 0.3rem;
+  box-shadow: 0 1px 3px rgba(32, 42, 50, 0.14);
+}
+
+/* Lightweight Motion Micro-interactions */
+@keyframes nayoraFadeUp {
+  from {
+    opacity: 0.01;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes nayoraModalIn {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.nayora-enter {
+  animation: nayoraFadeUp 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nayora-modal-enter {
+  animation: nayoraModalIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .nayora-enter,
+  .nayora-modal-enter,
+  .nayora-panel-hover {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+}
+
+:focus-visible {
+  outline: 2px solid var(--ny-accent);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--ny-bg-deep);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--ny-border-strong);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ny-accent);
+}
