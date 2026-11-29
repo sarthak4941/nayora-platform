@@ -355,14 +355,27 @@ function initSchema(db: SqliteDatabase) {
   ensureColumn(db, "opportunities", "eligible_states_json", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "opportunities", "eligible_courses_json", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "opportunities", "application_process_json", "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, "opportunities", "source_type", "TEXT NOT NULL DEFAULT 'seed'");
+  ensureColumn(db, "opportunities", "source_id", "TEXT");
+  ensureColumn(db, "opportunities", "source_url", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "opportunities", "opportunity_status", "TEXT NOT NULL DEFAULT 'open'");
+  ensureColumn(db, "opportunities", "is_published", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(db, "opportunities", "source_hash", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "opportunities", "admin_locked", "INTEGER NOT NULL DEFAULT 0");
+
+  ensureColumn(db, "users", "role", "TEXT NOT NULL DEFAULT 'student'");
+  ensureColumn(db, "student_profiles", "phone", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, "student_profiles", "profile_confirmed_at", "TEXT");
 }
 
 function seedDatabase(db: SqliteDatabase) {
   const now = new Date().toISOString();
 
-  // Remove obsolete opportunity IDs if re-seeding
+  // Only prune retired seed records; never delete ingested/admin opportunities
   const seedIds = SEED_OPPORTUNITIES.map((o) => `'${o.id}'`).join(",");
-  db.exec(`DELETE FROM opportunities WHERE id NOT IN (${seedIds})`);
+  db.exec(
+    `DELETE FROM opportunities WHERE source_type = 'seed' AND id NOT IN (${seedIds})`
+  );
 
   const insertOpp = db.prepare(`
     INSERT INTO opportunities (
@@ -373,9 +386,9 @@ function seedDatabase(db: SqliteDatabase) {
       stipend_or_amount_label, application_start_date, deadline, deadline_type,
       location_mode, location_label, eligible_regions_json, eligible_states_json,
       eligible_courses_json, application_process_json, official_url,
-      source_name, verification_status, last_verified_at,
-      required_documents_json, terminology_glossary_json, featured, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      source_name, source_url, source_type, verification_status, last_verified_at,
+      required_documents_json, terminology_glossary_json, featured, is_published, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'seed', ?, ?, ?, ?, ?, 1, ?)
     ON CONFLICT(id) DO UPDATE SET
       slug = excluded.slug,
       title = excluded.title,
@@ -404,11 +417,12 @@ function seedDatabase(db: SqliteDatabase) {
       application_process_json = excluded.application_process_json,
       official_url = excluded.official_url,
       source_name = excluded.source_name,
-      verification_status = excluded.verification_status,
-      last_verified_at = excluded.last_verified_at,
+      verification_status = CASE WHEN opportunities.admin_locked = 1 THEN opportunities.verification_status ELSE excluded.verification_status END,
+      last_verified_at = CASE WHEN opportunities.admin_locked = 1 THEN opportunities.last_verified_at ELSE excluded.last_verified_at END,
       required_documents_json = excluded.required_documents_json,
       terminology_glossary_json = excluded.terminology_glossary_json,
       featured = excluded.featured
+    WHERE opportunities.admin_locked = 0
   `);
 
   const deleteRulesForOpp = db.prepare(
@@ -451,6 +465,7 @@ function seedDatabase(db: SqliteDatabase) {
       JSON.stringify(opp.applicationProcess),
       opp.officialUrl,
       opp.sourceName,
+      opp.sourceUrl || opp.officialUrl,
       opp.verificationStatus,
       opp.lastVerifiedAt,
       JSON.stringify(opp.requiredDocuments),
@@ -796,6 +811,265 @@ function initExtendedSchema(db: SqliteDatabase) {
   ensureColumn(db, "applications", "submitted_type", "TEXT");
   ensureColumn(db, "applications", "external_opened_at", "TEXT");
   ensureColumn(db, "application_tasks", "linked_document_id", "TEXT");
+
+  ensureColumn(
+    db,
+    "application_documents",
+    "verification_status",
+    "TEXT NOT NULL DEFAULT 'pending_confirmation'"
+  );
+  ensureColumn(db, "application_documents", "expiry_date", "TEXT");
+  ensureColumn(
+    db,
+    "application_documents",
+    "extracted_fields_json",
+    "TEXT NOT NULL DEFAULT '{}'"
+  );
+  ensureColumn(
+    db,
+    "application_documents",
+    "confirmed_fields_json",
+    "TEXT NOT NULL DEFAULT '{}'"
+  );
+  ensureColumn(db, "application_documents", "confirmed_at", "TEXT");
+  ensureColumn(
+    db,
+    "application_documents",
+    "provider_scope",
+    "TEXT NOT NULL DEFAULT 'general'"
+  );
+  ensureColumn(
+    db,
+    "application_documents",
+    "storage_provider",
+    "TEXT NOT NULL DEFAULT 'local_encrypted'"
+  );
+  ensureColumn(db, "application_documents", "blob_url", "TEXT");
+  ensureColumn(
+    db,
+    "application_documents",
+    "checksum_sha256",
+    "TEXT NOT NULL DEFAULT ''"
+  );
+  ensureColumn(db, "application_documents", "encrypted_data", "BLOB");
+  ensureColumn(
+    db,
+    "application_documents",
+    "encryption_iv",
+    "TEXT NOT NULL DEFAULT ''"
+  );
+  ensureColumn(
+    db,
+    "application_documents",
+    "encryption_tag",
+    "TEXT NOT NULL DEFAULT ''"
+  );
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      id TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS opportunity_sources (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      provider_type TEXT NOT NULL,
+      base_url TEXT NOT NULL,
+      feed_url TEXT NOT NULL DEFAULT '',
+      access_mode TEXT NOT NULL DEFAULT 'manual_review',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      sync_interval_hours INTEGER NOT NULL DEFAULT 12,
+      last_synced_at TEXT,
+      last_status TEXT NOT NULL DEFAULT 'never_synced',
+      last_error TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS opportunity_candidates (
+      id TEXT PRIMARY KEY,
+      source_id TEXT REFERENCES opportunity_sources(id) ON DELETE SET NULL,
+      external_key TEXT NOT NULL,
+      title TEXT NOT NULL,
+      organization TEXT NOT NULL,
+      category TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      description TEXT NOT NULL,
+      who_can_apply TEXT NOT NULL DEFAULT '',
+      eligibility_summary TEXT NOT NULL,
+      benefits_json TEXT NOT NULL DEFAULT '[]',
+      stipend_or_amount_label TEXT NOT NULL DEFAULT '',
+      application_start_date TEXT NOT NULL DEFAULT '',
+      deadline TEXT NOT NULL DEFAULT 'rolling',
+      deadline_type TEXT NOT NULL DEFAULT 'rolling',
+      location_mode TEXT NOT NULL DEFAULT 'remote',
+      location_label TEXT NOT NULL DEFAULT 'India (Pan-India)',
+      official_url TEXT NOT NULL,
+      source_url TEXT NOT NULL,
+      required_documents_json TEXT NOT NULL DEFAULT '[]',
+      raw_payload_json TEXT NOT NULL DEFAULT '{}',
+      verification_status TEXT NOT NULL DEFAULT 'pending_review',
+      source_http_status INTEGER,
+      reviewer_notes TEXT NOT NULL DEFAULT '',
+      published_opportunity_id TEXT,
+      discovered_at TEXT NOT NULL,
+      reviewed_at TEXT,
+      reviewed_by TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS opportunity_ingestion_logs (
+      id TEXT PRIMARY KEY,
+      source_id TEXT REFERENCES opportunity_sources(id) ON DELETE SET NULL,
+      trigger_type TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      finished_at TEXT NOT NULL,
+      status TEXT NOT NULL,
+      discovered_count INTEGER NOT NULL DEFAULT 0,
+      new_candidates_count INTEGER NOT NULL DEFAULT 0,
+      updated_count INTEGER NOT NULL DEFAULT 0,
+      duplicate_count INTEGER NOT NULL DEFAULT 0,
+      expired_count INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS opportunity_reports (
+      id TEXT PRIMARY KEY,
+      opportunity_id TEXT NOT NULL REFERENCES opportunities(id) ON DELETE CASCADE,
+      user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+      reason TEXT NOT NULL,
+      details TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      resolution_notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS in_app_notifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      dedupe_key TEXT NOT NULL,
+      type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      href TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'info',
+      is_read INTEGER NOT NULL DEFAULT 0,
+      dismissed_at TEXT,
+      created_at TEXT NOT NULL,
+      UNIQUE(user_id, dedupe_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_deliveries (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      notification_id TEXT NOT NULL,
+      channel TEXT NOT NULL,
+      status TEXT NOT NULL,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_candidates_status ON opportunity_candidates(verification_status);
+    CREATE INDEX IF NOT EXISTS idx_candidates_ext ON opportunity_candidates(external_key);
+    CREATE INDEX IF NOT EXISTS idx_notif_user ON in_app_notifications(user_id);
+  `);
+
+  const now = new Date().toISOString();
+  const markMigration = db.prepare(
+    `INSERT OR IGNORE INTO schema_migrations (id, applied_at) VALUES (?, ?)`
+  );
+  markMigration.run("001_initial_core", now);
+  markMigration.run("002_opportunity_intelligence_and_admin", now);
+  markMigration.run("003_document_vault_ocr_and_storage", now);
+  markMigration.run("004_notifications_and_reporting", now);
+
+  const insertSource = db.prepare(`
+    INSERT OR IGNORE INTO opportunity_sources (
+      id, name, provider_type, base_url, feed_url, access_mode, enabled,
+      sync_interval_hours, last_synced_at, last_status, last_error, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'ready', ?, ?)
+  `);
+  insertSource.run(
+    "src-nsp-gov",
+    "National Scholarship Portal (NSP)",
+    "Central & State Scholarships",
+    "https://scholarships.gov.in",
+    "https://scholarships.gov.in",
+    "manual_review",
+    1,
+    24,
+    "Official NSP portal uses CAPTCHA/portal auth and exposes no unauthenticated public JSON/RSS API. Use Admin-assisted import + official URL verification.",
+    now
+  );
+  insertSource.run(
+    "src-aicte-internships",
+    "AICTE National Internship Portal",
+    "Government & Industry Internships",
+    "https://internship.aicte-india.org",
+    "https://internship.aicte-india.org",
+    "manual_review",
+    1,
+    24,
+    "Official AICTE portal requires authenticated portal workflow with no open public JSON/RSS feed. Use Admin-assisted import + source verification.",
+    now
+  );
+  insertSource.run(
+    "src-myscheme-gov",
+    "MyScheme India (Central & State Schemes)",
+    "Government Schemes",
+    "https://www.myscheme.gov.in",
+    "https://www.myscheme.gov.in",
+    "html_meta",
+    1,
+    12,
+    "",
+    now
+  );
+  insertSource.run(
+    "src-swayam-gov",
+    "SWAYAM / NPTEL Skill & Certification Portal",
+    "Skill Development & Courses",
+    "https://swayam.gov.in",
+    "https://swayam.gov.in",
+    "html_meta",
+    1,
+    24,
+    "",
+    now
+  );
+  insertSource.run(
+    "src-pib-gov",
+    "Press Information Bureau (Govt of India) Official RSS",
+    "Government Announcements & Schemes",
+    "https://pib.gov.in",
+    "https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Reg=3",
+    "rss",
+    1,
+    24,
+    "",
+    now
+  );
+}
+
+export function getManagedDatabaseConfig(): {
+  tursoConfigured: boolean;
+  blobConfigured: boolean;
+  adminEmailsConfigured: boolean;
+  adminAccessKeyConfigured: boolean;
+  cronSecretConfigured: boolean;
+  emailProviderConfigured: boolean;
+} {
+  return {
+    tursoConfigured: Boolean(
+      process.env.TURSO_DATABASE_URL?.trim() &&
+        process.env.TURSO_AUTH_TOKEN?.trim()
+    ),
+    blobConfigured: Boolean(process.env.BLOB_READ_WRITE_TOKEN?.trim()),
+    adminEmailsConfigured: Boolean(process.env.NAYORA_ADMIN_EMAILS?.trim()),
+    adminAccessKeyConfigured: Boolean(process.env.ADMIN_ACCESS_KEY?.trim()),
+    cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
+    emailProviderConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+  };
 }
 
 export function getDb(): SqliteDatabase {

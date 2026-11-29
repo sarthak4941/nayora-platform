@@ -112,6 +112,7 @@ export function StudentProfileForm({
   const [fullName, setFullName] = useState(
     initialProfile?.fullName || user?.displayName || ""
   );
+  const [phone, setPhone] = useState(initialProfile?.phone || "");
   const [educationLevel, setEducationLevel] = useState<EducationLevel | "">(
     initialProfile?.educationLevel || ""
   );
@@ -341,6 +342,7 @@ export function StudentProfileForm({
             : undefined,
           accountPassword: needsAccountRegistration ? accountPassword : undefined,
           fullName: fullName.trim(),
+          phone: phone.trim() || undefined,
           educationLevel,
           institution: institution.trim(),
           fieldOfStudy: fieldOfStudy.trim(),
@@ -634,6 +636,23 @@ export function StudentProfileForm({
                   {errors.fullName}
                 </p>
               )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="phone"
+                className="block text-xs font-semibold uppercase tracking-wider text-[var(--ny-text-secondary)]"
+              >
+                Phone Number (Optional · For Autofill)
+              </label>
+              <input
+                id="phone"
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="e.g., +91 9876543210"
+                className="mt-1.5 w-full rounded-md border border-[var(--ny-border-strong)] bg-[var(--ny-surface-alt)] px-3.5 py-2.5 text-sm text-[var(--ny-text)] placeholder-[var(--ny-text-muted)] focus:border-[var(--ny-accent-border)] focus:outline-none"
+              />
             </div>
 
             <div>

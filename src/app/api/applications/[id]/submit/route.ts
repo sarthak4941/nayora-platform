@@ -1,13 +1,33 @@
 import { NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import {
+  confirmExternalSubmission,
   getApplicationForUser,
   submitApplicationWorkflow,
   updateApplicationWizardDraft,
 } from "@/lib/repository";
+import { pushUserWorkspaceToTurso } from "@/lib/turso";
 import type { ApplicantSnapshot, ApplicationStatus } from "@/types";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const VALID_STATUSES: ApplicationStatus[] = [
+  "saved",
+  "preparing",
+  "ready_to_apply",
+  "submitted",
+  "in_review",
+  "shortlisted",
+  "selected",
+  "interview",
+  "accepted",
+  "rejected",
+  "withdrawn",
+];
+
+function countWords(val: string): number {
+  const clean = val.trim();
+  return clean ? clean.split(/\s+/).length : 0;
+}
 
 export async function PATCH(
   request: Request,
@@ -36,6 +56,13 @@ export async function PATCH(
     consentConfirmed?: boolean;
     status?: ApplicationStatus;
   };
+
+  if (body.status && !VALID_STATUSES.includes(body.status)) {
+    return NextResponse.json(
+      { error: "Invalid application status." },
+      { status: 400 }
+    );
+  }
 
   const updated = updateApplicationWizardDraft(user.id, id, {
     applicantSnapshot: body.applicantSnapshot,
@@ -69,10 +96,35 @@ export async function POST(
   }
 
   const body = (await request.json()) as {
+    action?: string;
+    referenceId?: string | null;
+    notes?: string;
     applicantSnapshot?: Partial<ApplicantSnapshot>;
     answers?: Record<string, string>;
     consentConfirmed?: boolean;
   };
+
+  if (body.action === "confirm_external_submission") {
+    const confirmed = confirmExternalSubmission(
+      user.id,
+      id,
+      body.referenceId ?? null,
+      body.notes
+    );
+    if (!confirmed) {
+      return NextResponse.json(
+        { error: "Unable to confirm submission." },
+        { status: 400 }
+      );
+    }
+    await pushUserWorkspaceToTurso(user.id);
+    return NextResponse.json({
+      ok: true,
+      mode: "external_portal",
+      referenceId: confirmed.referenceId ?? null,
+      application: confirmed,
+    });
+  }
 
   const snap: ApplicantSnapshot = {
     fullName: String(body.applicantSnapshot?.fullName ?? "").trim(),
@@ -107,9 +159,18 @@ export async function POST(
   const opp = existing.opportunity;
   const questions = opp.applicationQuestions ?? [];
   for (const q of questions) {
-    if (q.required && !String(answers[q.id] ?? "").trim()) {
+    const val = String(answers[q.id] ?? "").trim();
+    if (q.required && !val) {
       return NextResponse.json(
         { error: `Please answer required question: "${q.label}"` },
+        { status: 400 }
+      );
+    }
+    if (q.maxWords && val && countWords(val) > q.maxWords) {
+      return NextResponse.json(
+        {
+          error: `Answer for "${q.label}" exceeds ${q.maxWords} words (currently ${countWords(val)} words).`,
+        },
         { status: 400 }
       );
     }
@@ -159,6 +220,8 @@ export async function POST(
       { status: 500 }
     );
   }
+
+  await pushUserWorkspaceToTurso(user.id);
 
   return NextResponse.json({
     ok: true,

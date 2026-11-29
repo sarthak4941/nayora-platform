@@ -10,6 +10,7 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   ExternalLink,
   Eye,
   FileText,
@@ -22,6 +23,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { isDocumentExpired, matchDocumentsForOpportunity } from "@/lib/document-matcher";
 import type {
   ApplicantSnapshot,
   ApplicationDocumentRecord,
@@ -104,7 +106,8 @@ export function ApplyWizardClient({
       user.displayName ||
       "",
     email: initialApplication.applicantSnapshot?.email || user.email || "",
-    phone: initialApplication.applicantSnapshot?.phone || "",
+    phone:
+      initialApplication.applicantSnapshot?.phone || profile?.phone || "",
     educationLevel:
       initialApplication.applicantSnapshot?.educationLevel ||
       profile?.educationLevel ||
@@ -134,7 +137,8 @@ export function ApplyWizardClient({
   const [attachedDocs, setAttachedDocs] = useState<ApplicationDocumentRecord[]>(
     () => initialApplication.documents ?? []
   );
-  const [vaultDocs] = useState<ApplicationDocumentRecord[]>(vaultDocuments);
+  const [vaultDocs, setVaultDocs] =
+    useState<ApplicationDocumentRecord[]>(vaultDocuments);
 
   const [uploadConsent, setUploadConsent] = useState(
     () => (initialApplication.documents?.length ?? 0) > 0
@@ -156,10 +160,39 @@ export function ApplyWizardClient({
   const [submittedRefId, setSubmittedRefId] = useState<string | null>(
     initialApplication.referenceId ?? null
   );
+  const [externalRefInput, setExternalRefInput] = useState<string>(
+    initialApplication.referenceId ?? ""
+  );
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const [externalDone, setExternalDone] = useState<boolean>(
     initialApplication.submittedType === "external_portal"
   );
   const [appStatus, setAppStatus] = useState(initialApplication.status);
+
+  const docMatchReport = useMemo(
+    () => matchDocumentsForOpportunity(opp, vaultDocs),
+    [opp, vaultDocs]
+  );
+
+  const matchByKey = useMemo(() => {
+    const map = new Map<string, (typeof docMatchReport.items)[number]>();
+    for (const item of docMatchReport.items) {
+      map.set(item.docTypeKey, item);
+    }
+    return map;
+  }, [docMatchReport]);
+
+  const missingProfileFields = useMemo(() => {
+    const missing: string[] = [];
+    if (!snapshot.fullName.trim()) missing.push("Full Name");
+    if (!snapshot.email.trim()) missing.push("Email");
+    if (!snapshot.phone.trim()) missing.push("Phone");
+    if (!snapshot.educationLevel) missing.push("Education Level");
+    if (!snapshot.institution.trim()) missing.push("Institution");
+    if (!snapshot.fieldOfStudy.trim()) missing.push("Course / Field");
+    if (!snapshot.stateRegion.trim()) missing.push("State");
+    return missing;
+  }, [snapshot]);
 
   // Map docTypeKey -> latest attached document
   const docByKey = useMemo(() => {
@@ -235,12 +268,62 @@ export function ApplyWizardClient({
     await persistDraft(2);
   };
 
+  const handlePrefillFromProfile = () => {
+    setErrorMsg("");
+    setSnapshot((prev) => ({
+      fullName: profile?.fullName || user.displayName || prev.fullName,
+      email: user.email || prev.email,
+      phone: profile?.phone || prev.phone,
+      educationLevel: profile?.educationLevel || prev.educationLevel,
+      institution: profile?.institution || prev.institution,
+      fieldOfStudy: profile?.fieldOfStudy || prev.fieldOfStudy,
+      yearOfStudy: profile?.yearOfStudy || prev.yearOfStudy,
+      city: profile?.city || prev.city,
+      stateRegion: profile?.stateRegion || prev.stateRegion,
+    }));
+    setInfoMsg(
+      profile
+        ? "Autofilled fields from your saved NAYORA Student Profile. Review each field before proceeding."
+        : "Filled name and email from your account. Complete the remaining fields to improve autofill accuracy."
+    );
+  };
+
+  const handleGenerateGroundedDraft = (qId: string, qLabel: string) => {
+    const levelLabel = snapshot.educationLevel
+      ? EDUCATION_LEVEL_LABELS[snapshot.educationLevel]
+      : "student";
+    const institutionPart = snapshot.institution
+      ? `at ${snapshot.institution}`
+      : "";
+    const branchPart = snapshot.fieldOfStudy
+      ? `in ${snapshot.fieldOfStudy}`
+      : "";
+    const regionPart = snapshot.stateRegion
+      ? `from ${snapshot.stateRegion}`
+      : "";
+    const draft = `I am ${snapshot.fullName || "a candidate"}, a ${levelLabel} ${branchPart} ${institutionPart} ${regionPart} applying for ${opp.title} (${opp.organization}). [Please add your specific motivation, coursework/project details, and goals related to "${qLabel}" here before submission.]`
+      .replace(/\s+/g, " ")
+      .trim();
+
+    setAnswers((prev) => ({ ...prev, [qId]: draft }));
+    setInfoMsg(
+      `Inserted a starter draft for "${qLabel}" using your confirmed profile details. Please edit the bracketed placeholder before submitting.`
+    );
+  };
+
   const handleStep2Next = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg("");
     for (const q of questions) {
-      if (q.required && !(answers[q.id] || "").trim()) {
+      const value = (answers[q.id] || "").trim();
+      if (q.required && !value) {
         setErrorMsg(`Please answer required prompt: "${q.label}"`);
+        return;
+      }
+      if (q.maxWords && wordCount(value) > q.maxWords) {
+        setErrorMsg(
+          `"${q.label}" has ${wordCount(value)} words — maximum allowed is ${q.maxWords} words.`
+        );
         return;
       }
     }
@@ -302,8 +385,15 @@ export function ApplyWizardClient({
         data.document!,
         ...prev.filter((d) => d.id !== existingToReplaceId),
       ]);
+      setVaultDocs((prev) => [
+        data.document!,
+        ...prev.filter((d) => d.id !== existingToReplaceId),
+      ]);
       setUploadProgress(100);
-      setInfoMsg(`Uploaded "${data.document.fileName}" for ${label}.`);
+      setInfoMsg(
+        `Encrypted & uploaded "${data.document.fileName}" for ${label}. Confirm extracted fields in your Document Vault to mark it verified.`
+      );
+      window.dispatchEvent(new Event("nayora:activity-updated"));
     } catch {
       setErrorMsg("Network error while uploading document.");
       setUploadProgress(0);
@@ -318,6 +408,13 @@ export function ApplyWizardClient({
     label: string
   ) => {
     if (!vaultDocId) return;
+    const chosen = vaultDocs.find((v) => v.id === vaultDocId);
+    if (chosen && isDocumentExpired(chosen.expiryDate)) {
+      setErrorMsg(
+        `"${chosen.fileName}" expired on ${chosen.expiryDate}. Please upload a valid replacement before attaching.`
+      );
+      return;
+    }
     setUploadingDocType(docTypeKey);
     setErrorMsg("");
     setInfoMsg("");
@@ -344,7 +441,12 @@ export function ApplyWizardClient({
       }
       setAttachedDocs((prev) => [data.document!, ...prev]);
       setUploadConsent(true);
-      setInfoMsg(`Attached "${data.document.fileName}" from your Document Vault.`);
+      setInfoMsg(
+        chosen && chosen.verificationStatus !== "confirmed"
+          ? `Attached "${data.document.fileName}" (note: its details are still unverified in your Vault — verify them before final submission).`
+          : `Attached confirmed Vault document "${data.document.fileName}".`
+      );
+      window.dispatchEvent(new Event("nayora:activity-updated"));
     } finally {
       setUploadingDocType(null);
     }
@@ -419,6 +521,7 @@ export function ApplyWizardClient({
         setAppStatus(data.application?.status ?? "ready_to_apply");
       }
       await refreshSession();
+      window.dispatchEvent(new Event("nayora:activity-updated"));
       router.refresh();
       setStep(5);
     } catch {
@@ -430,26 +533,75 @@ export function ApplyWizardClient({
 
   const handleMarkExternalSubmitted = async () => {
     setSubmittingFinal(true);
+    setErrorMsg("");
+    setInfoMsg("");
     try {
       const res = await fetch(
-        `/api/applications/${encodeURIComponent(initialApplication.id)}`,
+        `/api/applications/${encodeURIComponent(initialApplication.id)}/submit`,
         {
-          method: "PATCH",
+          method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "same-origin",
           body: JSON.stringify({
-            status: "submitted",
-            outcomeNotes: "Marked as submitted after completing external portal.",
+            action: "confirm_external_submission",
+            referenceId: externalRefInput.trim() || null,
+            notes: "Student confirmed submission on the official portal.",
           }),
         }
       );
-      if (res.ok) {
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        referenceId?: string | null;
+      };
+      if (res.ok && data.ok) {
         setAppStatus("submitted");
-        setInfoMsg("Tracker status updated to Submitted / Applied.");
+        if (data.referenceId) setSubmittedRefId(data.referenceId);
+        setInfoMsg(
+          data.referenceId
+            ? `Confirmed external submission! Reference ID "${data.referenceId}" recorded in Tracker.`
+            : "Confirmed external portal submission and updated Application Tracker."
+        );
+        window.dispatchEvent(new Event("nayora:activity-updated"));
         router.refresh();
+      } else {
+        setErrorMsg(data.error || "Failed to confirm external submission.");
       }
+    } catch {
+      setErrorMsg("Network error while confirming external submission.");
     } finally {
       setSubmittingFinal(false);
+    }
+  };
+
+  const handleCopyAutofillSummary = async () => {
+    const lines = [
+      `Opportunity: ${opp.title} (${opp.organization})`,
+      `Applicant Name: ${snapshot.fullName}`,
+      `Email: ${snapshot.email}`,
+      `Phone: ${snapshot.phone || "Not provided"}`,
+      `Education: ${
+        snapshot.educationLevel
+          ? EDUCATION_LEVEL_LABELS[snapshot.educationLevel]
+          : "Not provided"
+      }`,
+      `Institution: ${snapshot.institution}`,
+      `Course / Field: ${snapshot.fieldOfStudy} (${snapshot.yearOfStudy || "N/A"})`,
+      `Location: ${snapshot.city || "—"}, ${snapshot.stateRegion || "India"}`,
+      "",
+      "Prepared Answers:",
+      ...questions.map(
+        (q, i) => `Q${i + 1}. ${q.label}\n${answers[q.id] || "(blank)"}\n`
+      ),
+      "Attached Documents:",
+      ...attachedDocs.map((d) => `- ${d.label}: ${d.fileName}`),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopiedSummary(true);
+      setTimeout(() => setCopiedSummary(false), 2500);
+    } catch {
+      setErrorMsg("Clipboard access denied by browser — copy manually from summary.");
     }
   };
 
@@ -559,15 +711,33 @@ export function ApplyWizardClient({
           onSubmit={handleStep1Next}
           className="nayora-panel rounded-2xl p-6 sm:p-8 space-y-6"
         >
-          <div>
-            <h2 className="font-display text-xl font-bold text-[var(--ny-text)]">
-              Step 1: Confirm Your Student Details
-            </h2>
-            <p className="mt-1 text-xs text-[var(--ny-text-muted)]">
-              Prefilled from your NAYORA profile. You can adjust any details for
-              this application.
-            </p>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-bold text-[var(--ny-text)]">
+                Step 1: Confirm Your Student Details
+              </h2>
+              <p className="mt-1 text-xs text-[var(--ny-text-muted)]">
+                Autofilled from your verified NAYORA profile. Review carefully
+                before continuing — missing fields are flagged below.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handlePrefillFromProfile}
+              className="nayora-btn-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[var(--ny-gold-text)]" />
+              <span>Re-sync from Profile</span>
+            </button>
           </div>
+
+          {missingProfileFields.length > 0 && (
+            <div className="rounded-xl border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] px-4 py-3 text-xs text-[var(--ny-gold-text)]">
+              <strong>Autofill needs input:</strong> Please fill{" "}
+              {missingProfileFields.join(", ")} for complete application packet
+              preparation.
+            </div>
+          )}
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
@@ -825,6 +995,19 @@ export function ApplyWizardClient({
                       {wc} {q.maxWords ? `/ ~${q.maxWords} words` : "words"}
                     </span>
                   </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-[var(--ny-text-muted)]">
+                      Draft using your real profile or type your own response:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleGenerateGroundedDraft(q.id, q.label)}
+                      className="nayora-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                    >
+                      <Sparkles className="h-3 w-3 text-[var(--ny-gold-text)]" />
+                      <span>Prepare Starter Draft</span>
+                    </button>
+                  </div>
                   <textarea
                     id={`q-${q.id}`}
                     rows={4}
@@ -902,6 +1085,7 @@ export function ApplyWizardClient({
           <div className="space-y-4">
             {docReqs.map((req) => {
               const attached = docByKey.get(req.docTypeKey);
+              const matchItem = matchByKey.get(req.docTypeKey);
               const isUploading = uploadingDocType === req.docTypeKey;
               return (
                 <div
@@ -924,11 +1108,35 @@ export function ApplyWizardClient({
                         >
                           {req.mandatory ? "Mandatory" : "Optional"}
                         </span>
+                        {matchItem && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              matchItem.status === "available"
+                                ? "border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] text-[var(--ny-accent-text)]"
+                                : matchItem.status === "needs_verification"
+                                  ? "border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] text-[var(--ny-gold-text)]"
+                                  : "border border-[var(--ny-danger-border)] bg-[var(--ny-danger-soft)] text-[var(--ny-danger-text)]"
+                            }`}
+                          >
+                            {matchItem.status === "available"
+                              ? "Vault Match Ready"
+                              : matchItem.status === "needs_verification"
+                                ? "Needs Verification"
+                                : matchItem.status === "expired"
+                                  ? "Expired in Vault"
+                                  : "Missing"}
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-xs text-[var(--ny-text-muted)]">
                         {req.helperText} ({req.acceptedFormats.join(", ").toUpperCase()} · Max{" "}
                         {req.maxSizeMb} MB)
                       </p>
+                      {matchItem && !attached && (
+                        <p className="mt-1 text-[11px] text-[var(--ny-text-secondary)]">
+                          {matchItem.reason}
+                        </p>
+                      )}
                     </div>
                   </div>
 
@@ -1031,11 +1239,24 @@ export function ApplyWizardClient({
                           className="nayora-input rounded-xl px-3 py-2 text-xs"
                         >
                           <option value="">Or reuse from Document Vault...</option>
-                          {vaultDocs.map((vd) => (
-                            <option key={vd.id} value={vd.id}>
-                              {vd.label} — {vd.fileName}
-                            </option>
-                          ))}
+                          {vaultDocs.map((vd) => {
+                            const expired = isDocumentExpired(vd.expiryDate);
+                            const tag = expired
+                              ? " [Expired]"
+                              : vd.verificationStatus === "confirmed"
+                                ? " [Verified]"
+                                : " [Pending Verification]";
+                            return (
+                              <option
+                                key={vd.id}
+                                value={vd.id}
+                                disabled={expired}
+                              >
+                                {vd.label} — {vd.fileName}
+                                {tag}
+                              </option>
+                            );
+                          })}
                         </select>
                       )}
                     </div>
@@ -1334,26 +1555,108 @@ export function ApplyWizardClient({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--ny-border-strong)] bg-[var(--ny-surface-alt)] p-5">
-                <a
-                  href={opp.officialUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="nayora-btn-primary inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm"
-                >
-                  <ExternalLink className="h-4 w-4" />
-                  <span>Open Portal Link ({opp.sourceName})</span>
-                </a>
-                {appStatus !== "submitted" && (
+              <div className="rounded-2xl border border-[var(--ny-border-strong)] bg-[var(--ny-surface-alt)] p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-[var(--ny-text)]">
+                      Autofill Summary Pack (Copy-Ready for Official Portal)
+                    </h3>
+                    <p className="text-[11px] text-[var(--ny-text-muted)]">
+                      NAYORA never bypasses portal logins or CAPTCHAs. Copy your
+                      reviewed details below while completing the official portal.
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={handleMarkExternalSubmitted}
-                    disabled={submittingFinal}
-                    className="nayora-btn-secondary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold"
+                    onClick={handleCopyAutofillSummary}
+                    className="nayora-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold"
                   >
-                    <CheckCircle2 className="h-4 w-4 text-[var(--ny-accent-text)]" />
-                    <span>I Submitted on External Portal</span>
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>
+                      {copiedSummary ? "Copied Summary!" : "Copy Autofill Pack"}
+                    </span>
                   </button>
+                </div>
+
+                <div className="grid gap-2 rounded-xl border border-[var(--ny-border)] bg-[var(--ny-surface-solid)] p-3.5 text-xs sm:grid-cols-2">
+                  <p>
+                    <span className="text-[var(--ny-text-muted)]">Name:</span>{" "}
+                    <strong className="text-[var(--ny-text)]">
+                      {snapshot.fullName}
+                    </strong>
+                  </p>
+                  <p>
+                    <span className="text-[var(--ny-text-muted)]">Email:</span>{" "}
+                    <strong className="text-[var(--ny-text)]">
+                      {snapshot.email}
+                    </strong>
+                  </p>
+                  <p>
+                    <span className="text-[var(--ny-text-muted)]">Phone:</span>{" "}
+                    <strong className="text-[var(--ny-text)]">
+                      {snapshot.phone || "Not added"}
+                    </strong>
+                  </p>
+                  <p>
+                    <span className="text-[var(--ny-text-muted)]">
+                      Institution:
+                    </span>{" "}
+                    <strong className="text-[var(--ny-text)]">
+                      {snapshot.institution}
+                    </strong>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <a
+                    href={opp.officialUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="nayora-btn-primary inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                    <span>Open Official Portal ({opp.sourceName})</span>
+                  </a>
+                </div>
+
+                {appStatus !== "submitted" ? (
+                  <div className="rounded-xl border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)]/50 p-4 space-y-3">
+                    <p className="text-xs font-semibold text-[var(--ny-text)]">
+                      Finished submitting on the official portal? Record your
+                      acknowledgement below:
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <input
+                        type="text"
+                        value={externalRefInput}
+                        onChange={(e) => setExternalRefInput(e.target.value)}
+                        placeholder="Optional portal acknowledgement / reference ID"
+                        className="nayora-input min-w-[240px] flex-1 rounded-xl px-3.5 py-2 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleMarkExternalSubmitted}
+                        disabled={submittingFinal}
+                        className="nayora-btn-secondary inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-60"
+                      >
+                        {submittingFinal ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-[var(--ny-accent-text)]" />
+                        )}
+                        <span>Confirm Submitted on Official Portal</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] px-4 py-3 text-xs text-[var(--ny-accent-text)]">
+                    <strong>Submission Confirmed:</strong> Recorded as{" "}
+                    <span className="font-mono-code font-bold">Submitted</span>
+                    {submittedRefId
+                      ? ` with portal reference ${submittedRefId}`
+                      : ""}
+                    .
+                  </div>
                 )}
               </div>
             </div>
@@ -1408,13 +1711,19 @@ export function ApplyWizardClient({
               {previewDoc.mimeType === "application/pdf" ? (
                 <iframe
                   title={previewDoc.fileName}
-                  src={`/api/documents/${encodeURIComponent(previewDoc.id)}`}
+                  src={
+                    previewDoc.signedUrl ||
+                    `/api/documents/${encodeURIComponent(previewDoc.id)}`
+                  }
                   className="h-[60vh] w-full rounded-lg bg-white"
                 />
               ) : (
                 /* eslint-disable-next-line @next/next/no-img-element */
                 <img
-                  src={`/api/documents/${encodeURIComponent(previewDoc.id)}`}
+                  src={
+                    previewDoc.signedUrl ||
+                    `/api/documents/${encodeURIComponent(previewDoc.id)}`
+                  }
                   alt={previewDoc.fileName}
                   className="mx-auto max-h-[60vh] rounded-lg object-contain"
                 />

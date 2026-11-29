@@ -1,8 +1,16 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Bell, CheckCircle2, Clock, Sparkles, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Bell,
+  CheckCircle2,
+  Clock,
+  FileWarning,
+  Sparkles,
+  X,
+} from "lucide-react";
 import type { InAppNotification } from "@/types";
 import { useSession } from "./SessionProvider";
 
@@ -16,7 +24,7 @@ export function NotificationBell({
   const [items, setItems] = useState<InAppNotification[]>([]);
   const [loaded, setLoaded] = useState(false);
 
-  const loadNotifications = async () => {
+  const loadNotifications = useCallback(async () => {
     if (!user) return;
     try {
       const res = await fetch("/api/activity", { credentials: "same-origin" });
@@ -30,17 +38,22 @@ export function NotificationBell({
     } catch {
       // ignore offline
     }
-  };
+  }, [user]);
 
   useEffect(() => {
     if (user) {
       loadNotifications();
-    } else {
-      setItems([]);
-      setLoaded(false);
+      const onActivityUpdated = () => {
+        loadNotifications();
+      };
+      window.addEventListener("nayora:activity-updated", onActivityUpdated);
+      return () =>
+        window.removeEventListener("nayora:activity-updated", onActivityUpdated);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id]);
+    setItems([]);
+    setLoaded(false);
+    return undefined;
+  }, [user, loadNotifications]);
 
   const handleDismiss = async (notifKey: string) => {
     setItems((prev) => prev.filter((item) => item.id !== notifKey));
@@ -53,6 +66,24 @@ export function NotificationBell({
         notifKey,
       }),
     }).catch(() => {});
+  };
+
+  const handleDismissAll = async () => {
+    const keys = items.map((item) => item.id);
+    setItems([]);
+    await Promise.all(
+      keys.map((notifKey) =>
+        fetch("/api/activity", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({
+            action: "dismiss_notification",
+            notifKey,
+          }),
+        }).catch(() => {})
+      )
+    );
   };
 
   if (!user) return null;
@@ -85,20 +116,31 @@ export function NotificationBell({
           <div className="flex items-center justify-between border-b border-[var(--ny-border)] pb-2.5">
             <div>
               <p className="font-display text-sm font-semibold text-[var(--ny-text)]">
-                Deadline Reminders
+                Smart Alerts & Reminders
               </p>
               <p className="text-[11px] text-[var(--ny-text-muted)]">
-                Alerts computed from your saved & active apps
+                Deadlines, new matches, vault & status alerts
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              className="rounded-lg p-1 text-[var(--ny-text-muted)] hover:text-[var(--ny-text)]"
-              aria-label="Close notifications"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <div className="flex items-center gap-2">
+              {items.length > 1 && (
+                <button
+                  type="button"
+                  onClick={handleDismissAll}
+                  className="text-[11px] font-medium text-[var(--ny-accent-text)] hover:underline"
+                >
+                  Dismiss all
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                className="rounded-lg p-1 text-[var(--ny-text-muted)] hover:text-[var(--ny-text)]"
+                aria-label="Close notifications"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           <div className="mt-3 max-h-72 space-y-2 overflow-y-auto">
@@ -106,7 +148,7 @@ export function NotificationBell({
               <div className="rounded-xl border border-[var(--ny-border)] bg-[var(--ny-surface-alt)] p-4 text-center">
                 <CheckCircle2 className="mx-auto h-5 w-5 text-[var(--ny-accent-text)]" />
                 <p className="mt-1.5 text-xs text-[var(--ny-text-secondary)]">
-                  All caught up! No urgent deadlines within your alert window.
+                  All caught up! No urgent alerts within your notification window.
                 </p>
               </div>
             ) : (
@@ -123,6 +165,12 @@ export function NotificationBell({
                     >
                       {item.type === "deadline_soon" ? (
                         <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ny-gold-text)]" />
+                      ) : item.type === "expiring_document" ? (
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ny-danger-text)]" />
+                      ) : item.type === "missing_document" ? (
+                        <FileWarning className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ny-gold-text)]" />
+                      ) : item.type === "application_update" ? (
+                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ny-accent-text)]" />
                       ) : (
                         <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ny-accent-text)]" />
                       )}

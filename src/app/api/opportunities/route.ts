@@ -8,8 +8,10 @@ import {
   listApplications,
   listSavedOpportunities,
 } from "@/lib/repository";
+import { pullCatalogFromTursoToLocalSqlite } from "@/lib/turso";
 
 export async function GET(request: Request) {
+  await pullCatalogFromTursoToLocalSqlite();
   const { searchParams } = new URL(request.url);
   const q = (searchParams.get("q") || "").trim().toLowerCase();
   const category = (searchParams.get("category") || "all").trim();
@@ -38,7 +40,8 @@ export async function GET(request: Request) {
   );
 
   const all = getAllOpportunities();
-  const now = new Date("2026-11-29T00:00:00Z").getTime();
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const now = new Date(todayIso + "T00:00:00Z").getTime();
 
   let items = all.map((opportunity) => ({
     opportunity,

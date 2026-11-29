@@ -60,3 +60,44 @@ export function verifySessionToken(token: string | undefined): string | null {
   if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
   return userId;
 }
+
+/**
+ * Mints a short-lived HMAC-signed access token bound to a specific document ID,
+ * owning user ID, and expiration timestamp so private document previews/downloads
+ * cannot be forged or shared publicly.
+ */
+export function signDocumentAccessToken(
+  documentId: string,
+  userId: string,
+  ttlSeconds = 300
+): { token: string; exp: number } {
+  const exp = Math.floor(Date.now() / 1000) + Math.max(30, ttlSeconds);
+  const payload = `doc:${documentId}:${userId}:${exp}`;
+  const token = crypto
+    .createHmac("sha256", getSessionSecret())
+    .update(payload)
+    .digest("base64url");
+  return { token, exp };
+}
+
+export function verifyDocumentAccessToken(
+  documentId: string,
+  userId: string,
+  token: string | null | undefined,
+  expRaw: string | number | null | undefined
+): boolean {
+  if (!token || !expRaw) return false;
+  const exp = Number(expRaw);
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
+    return false;
+  }
+  const payload = `doc:${documentId}:${userId}:${exp}`;
+  const expected = crypto
+    .createHmac("sha256", getSessionSecret())
+    .update(payload)
+    .digest("base64url");
+  const sigBuf = Buffer.from(token);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length) return false;
+  return crypto.timingSafeEqual(sigBuf, expBuf);
+}

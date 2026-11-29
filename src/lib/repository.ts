@@ -15,8 +15,23 @@ import {
   normalizeGpaToPercent,
 } from "./eligibility.ts";
 import { getOpportunityLifecycleStatus } from "./india-data.ts";
+import { isDocumentExpired } from "./document-matcher.ts";
+import {
+  createPersistedNotification,
+  getTodayIsoDate,
+} from "./notifications.ts";
 import { getOpportunityEnrichment } from "./opportunity-enrichment.ts";
 import { DEMO_ACCOUNT_CREDENTIALS } from "./seed-data.ts";
+import { signDocumentAccessToken } from "./session-token.ts";
+import {
+  decryptPrivateBuffer,
+  deleteFromVercelBlob,
+  downloadEncryptedFromVercelBlob,
+  encryptPrivateBuffer,
+  isVercelBlobConfigured,
+  uploadEncryptedToVercelBlob,
+  writeEncryptedFileLocal,
+} from "./storage.ts";
 import type {
   ApplicantSnapshot,
   ApplicationDocumentRecord,
@@ -27,6 +42,7 @@ import type {
   ApplicationTimelineEvent,
   CityTier,
   CopilotMessageRecord,
+  DocumentExtractedFields,
   EducationLevel,
   EligibilityEvaluation,
   EligibilityRule,
@@ -144,13 +160,24 @@ function mapOpportunityRow(
     applicationProcess: parseJsonArray<string>(row.application_process_json),
     officialUrl: String(row.official_url),
     sourceName: String(row.source_name),
+    sourceUrl: String(row.source_url || row.official_url || ""),
+    sourceType:
+      (row.source_type as Opportunity["sourceType"]) || "seed",
+    sourceId: row.source_id ? String(row.source_id) : null,
+    opportunityStatus:
+      (row.opportunity_status as Opportunity["opportunityStatus"]) || "open",
     verificationStatus,
     lastVerifiedAt: String(row.last_verified_at),
     requiredDocuments,
     terminologyGlossary: parseJsonArray(row.terminology_glossary_json),
     featured: Number(row.featured) === 1,
+    isPublished:
+      row.is_published === undefined ? true : Number(row.is_published) === 1,
     rules,
     ...enrichment,
+    publishedAt: row.published_at
+      ? String(row.published_at)
+      : enrichment.publishedAt,
   };
 }
 
@@ -158,6 +185,10 @@ function mapProfileRow(row: Record<string, unknown>): StudentProfile {
   return {
     userId: String(row.user_id),
     fullName: String(row.full_name ?? ""),
+    phone: String(row.phone ?? ""),
+    profileConfirmedAt: row.profile_confirmed_at
+      ? String(row.profile_confirmed_at)
+      : null,
     educationLevel: (row.education_level as EducationLevel | "") ?? "",
     institution: String(row.institution ?? ""),
     fieldOfStudy: String(row.field_of_study ?? ""),
@@ -214,11 +245,17 @@ function mapProfileRow(row: Record<string, unknown>): StudentProfile {
   };
 }
 
-export function getAllOpportunities(): Opportunity[] {
+export function getAllOpportunities(includeUnpublished = false): Opportunity[] {
   const db = getDb();
-  const oppRows = db
-    .prepare(`SELECT * FROM opportunities ORDER BY featured DESC, deadline ASC`)
-    .all();
+  const oppRows = includeUnpublished
+    ? db
+        .prepare(`SELECT * FROM opportunities ORDER BY featured DESC, deadline ASC`)
+        .all()
+    : db
+        .prepare(
+          `SELECT * FROM opportunities WHERE COALESCE(is_published, 1) = 1 ORDER BY featured DESC, deadline ASC`
+        )
+        .all();
   const ruleRows = db
     .prepare(`SELECT * FROM eligibility_rules ORDER BY sort_order ASC`)
     .all();
@@ -261,6 +298,7 @@ export function getProfileByUserId(userId: string): StudentProfile | null {
 
 export interface UpsertProfileInput {
   fullName: string;
+  phone?: string;
   educationLevel: EducationLevel | "";
   institution: string;
   fieldOfStudy: string;
@@ -296,15 +334,17 @@ export function upsertProfile(
 
   db.prepare(
     `INSERT INTO student_profiles (
-      user_id, full_name, education_level, institution, field_of_study,
+      user_id, full_name, phone, profile_confirmed_at, education_level, institution, field_of_study,
       year_of_study, graduation_year, gpa_raw, gpa_scale, gpa_normalized_percent,
       age, annual_family_income_inr, country, state_region, district, city, city_tier,
       citizenship, interests_json, skills_json, opportunity_preferences_json,
       first_generation, financial_need_eligible, underrepresented_stem,
       remote_only, onboarding_completed, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id) DO UPDATE SET
       full_name = excluded.full_name,
+      phone = CASE WHEN excluded.phone != '' THEN excluded.phone ELSE student_profiles.phone END,
+      profile_confirmed_at = excluded.profile_confirmed_at,
       education_level = excluded.education_level,
       institution = excluded.institution,
       field_of_study = excluded.field_of_study,
@@ -333,6 +373,8 @@ export function upsertProfile(
   ).run(
     userId,
     input.fullName.trim(),
+    (input.phone || "").trim(),
+    now,
     input.educationLevel,
     input.institution.trim(),
     input.fieldOfStudy.trim(),
@@ -414,8 +456,20 @@ export function createUserAccount(
     email: normalizedEmail,
     displayName: displayName.trim() || normalizedEmail.split("@")[0],
     isDemo: false,
+    role: "student",
     createdAt: now,
   };
+}
+
+export function promoteUserRole(
+  userId: string,
+  role: "student" | "admin"
+): boolean {
+  const db = getDb();
+  const res = db
+    .prepare(`UPDATE users SET role = ? WHERE id = ?`)
+    .run(role, userId);
+  return Number(res.changes) > 0;
 }
 
 export function authenticateUser(
@@ -435,6 +489,7 @@ export function authenticateUser(
     email: String(row.email),
     displayName: String(row.display_name),
     isDemo: Number(row.is_demo) === 1,
+    role: row.role === "admin" ? "admin" : "student",
     createdAt: String(row.created_at),
   };
 }
@@ -452,6 +507,7 @@ export function getDemoUserAccount(): UserAccount {
     email: String(row.email),
     displayName: String(row.display_name),
     isDemo: Number(row.is_demo) === 1,
+    role: row.role === "admin" ? "admin" : "student",
     createdAt: String(row.created_at),
   };
 }
@@ -577,9 +633,21 @@ function mapTaskRow(row: Record<string, unknown>): ApplicationTask {
 }
 
 function mapDocumentRow(row: Record<string, unknown>): ApplicationDocumentRecord {
+  const id = String(row.id);
+  const userId = String(row.user_id);
+  const { token, exp } = signDocumentAccessToken(id, userId, 300);
+  const extractedFields = parseJsonObject<DocumentExtractedFields | null>(
+    row.extracted_fields_json,
+    null
+  );
+  const confirmedFields = parseJsonObject<DocumentExtractedFields | null>(
+    row.confirmed_fields_json,
+    null
+  );
+
   return {
-    id: String(row.id),
-    userId: String(row.user_id),
+    id,
+    userId,
     applicationId: row.application_id ? String(row.application_id) : null,
     opportunityId: row.opportunity_id ? String(row.opportunity_id) : null,
     docTypeKey: String(row.doc_type_key),
@@ -588,6 +656,29 @@ function mapDocumentRow(row: Record<string, unknown>): ApplicationDocumentRecord
     mimeType: String(row.mime_type),
     sizeBytes: Number(row.size_bytes),
     consentGiven: Number(row.consent_given) === 1,
+    verificationStatus:
+      row.verification_status === "confirmed" ||
+      row.verification_status === "rejected"
+        ? row.verification_status
+        : "pending_confirmation",
+    expiryDate: row.expiry_date ? String(row.expiry_date) : null,
+    extractedFields:
+      extractedFields && Object.keys(extractedFields).length > 0
+        ? extractedFields
+        : null,
+    confirmedFields:
+      confirmedFields && Object.keys(confirmedFields).length > 0
+        ? confirmedFields
+        : null,
+    confirmedAt: row.confirmed_at ? String(row.confirmed_at) : null,
+    providerScope: String(row.provider_scope ?? "general"),
+    storageProvider:
+      row.storage_provider === "vercel_blob_encrypted" ||
+      row.storage_provider === "db_encrypted"
+        ? row.storage_provider
+        : "local_encrypted",
+    checksumSha256: String(row.checksum_sha256 ?? ""),
+    signedUrl: `/api/documents/${encodeURIComponent(id)}?token=${encodeURIComponent(token)}&exp=${exp}`,
     createdAt: String(row.created_at),
   };
 }
@@ -835,6 +926,13 @@ export function createOrGetApplication(
     );
   });
 
+  addApplicationTimelineEvent(
+    userId,
+    id,
+    "application_started",
+    `Created application tracker & ${opp.requiredDocuments.length}-step document checklist for ${opp.title}.`
+  );
+
   const created = getApplicationForUser(userId, id);
   if (!created) {
     throw new Error("Failed to create application");
@@ -852,6 +950,7 @@ export function updateApplicationForUser(
     outcomeNotes: string;
     personalNotes: string;
     draftStatement: string;
+    referenceId: string | null;
   }>
 ): ApplicationRecord | null {
   const db = getDb();
@@ -863,6 +962,10 @@ export function updateApplicationForUser(
     nextStatus === "submitted" && !current.submittedAt
       ? new Date().toISOString()
       : current.submittedAt;
+  const nextRef =
+    patch.referenceId !== undefined
+      ? patch.referenceId
+      : (current.referenceId ?? null);
   const now = new Date().toISOString();
 
   db.prepare(
@@ -871,6 +974,7 @@ export function updateApplicationForUser(
       priority = ?,
       target_submission_date = ?,
       submitted_at = ?,
+      reference_id = ?,
       outcome_notes = ?,
       personal_notes = ?,
       draft_statement = ?,
@@ -883,6 +987,7 @@ export function updateApplicationForUser(
       ? patch.targetSubmissionDate
       : current.targetSubmissionDate,
     submittedAt,
+    nextRef,
     patch.outcomeNotes !== undefined
       ? patch.outcomeNotes
       : current.outcomeNotes,
@@ -897,7 +1002,45 @@ export function updateApplicationForUser(
     userId
   );
 
+  if (nextStatus !== current.status) {
+    const niceStatus = nextStatus.replace(/_/g, " ");
+    addApplicationTimelineEvent(
+      userId,
+      applicationId,
+      "status_changed",
+      `Application status updated from "${current.status.replace(/_/g, " ")}" to "${niceStatus}"${nextRef ? ` (Ref: ${nextRef})` : ""}.`
+    );
+    createPersistedNotification({
+      userId,
+      dedupeKey: `app-status-${applicationId}-${nextStatus}-${now.slice(0, 16)}`,
+      type: "application_update",
+      title: `Application updated: ${current.opportunity.title}`,
+      message: `Status changed to ${niceStatus}${nextRef ? ` · Reference: ${nextRef}` : ""}.`,
+      href: "/applications",
+      severity:
+        nextStatus === "selected" || nextStatus === "accepted" || nextStatus === "submitted"
+          ? "success"
+          : "info",
+    });
+  }
+
   return getApplicationForUser(userId, applicationId);
+}
+
+export function confirmExternalSubmission(
+  userId: string,
+  applicationId: string,
+  referenceId: string | null,
+  notes?: string
+): ApplicationRecord | null {
+  const current = getApplicationForUser(userId, applicationId);
+  if (!current) return null;
+  const trimmedRef = referenceId?.trim() || current.referenceId || null;
+  return updateApplicationForUser(userId, applicationId, {
+    status: "submitted",
+    referenceId: trimmedRef,
+    outcomeNotes: notes !== undefined ? notes : current.outcomeNotes,
+  });
 }
 
 export function deleteApplicationForUser(
@@ -1285,6 +1428,10 @@ export function createUserDocument(params: {
   buffer: Buffer;
   consentGiven: boolean;
   taskId?: string | null;
+  extractedFields?: DocumentExtractedFields | null;
+  expiryDate?: string | null;
+  providerScope?: string;
+  verificationStatus?: ApplicationDocumentRecord["verificationStatus"];
 }): ApplicationDocumentRecord {
   const db = getDb();
   if (params.applicationId) {
@@ -1304,19 +1451,33 @@ export function createUserDocument(params: {
     .slice(-80);
   const safeUserDir = params.userId.replace(/[^a-zA-Z0-9_-]/g, "_");
   const rootDir = getUploadStorageRoot();
-  const userDir = path.join(rootDir, safeUserDir);
-  if (!fs.existsSync(userDir)) {
-    fs.mkdirSync(userDir, { recursive: true });
-  }
   const relStorageKey = path.join(safeUserDir, `${id}-${safeBaseName}`);
   const fullPath = path.join(rootDir, relStorageKey);
-  fs.writeFileSync(fullPath, params.buffer);
+
+  const encrypted = encryptPrivateBuffer(params.buffer);
+  writeEncryptedFileLocal(fullPath, encrypted.ciphertext);
+
+  const verificationStatus: ApplicationDocumentRecord["verificationStatus"] =
+    params.verificationStatus || "pending_confirmation";
+  const expiryDate =
+    params.expiryDate ?? params.extractedFields?.expiryDate ?? null;
+  const extractedJson = JSON.stringify(params.extractedFields ?? {});
+  const confirmedFieldsJson =
+    verificationStatus === "confirmed" ? extractedJson : "{}";
+  const confirmedAt = verificationStatus === "confirmed" ? now : null;
+  const providerScope = params.providerScope || "general";
+  const storageProvider = isServerlessRuntime()
+    ? "db_encrypted"
+    : "local_encrypted";
 
   db.prepare(
     `INSERT INTO application_documents (
       id, user_id, application_id, opportunity_id, doc_type_key, label,
-      file_name, mime_type, size_bytes, storage_key, consent_given, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      file_name, mime_type, size_bytes, storage_key, consent_given,
+      verification_status, expiry_date, extracted_fields_json, confirmed_fields_json,
+      confirmed_at, provider_scope, storage_provider, checksum_sha256,
+      encrypted_data, encryption_iv, encryption_tag, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     params.userId,
@@ -1329,6 +1490,17 @@ export function createUserDocument(params: {
     params.buffer.byteLength,
     relStorageKey,
     params.consentGiven ? 1 : 0,
+    verificationStatus,
+    expiryDate,
+    extractedJson,
+    confirmedFieldsJson,
+    confirmedAt,
+    providerScope,
+    storageProvider,
+    encrypted.checksumSha256,
+    new Uint8Array(encrypted.ciphertext),
+    encrypted.ivHex,
+    encrypted.tagHex,
     now
   );
 
@@ -1343,23 +1515,131 @@ export function createUserDocument(params: {
       params.userId,
       params.applicationId,
       "document_uploaded",
-      `Uploaded ${params.label} (${params.fileName}).`
+      `Uploaded ${params.label} (${params.fileName}) [${verificationStatus}].`
     );
   }
 
-  return {
-    id,
-    userId: params.userId,
-    applicationId: params.applicationId,
-    opportunityId: params.opportunityId,
-    docTypeKey: params.docTypeKey,
-    label: params.label,
-    fileName: params.fileName,
-    mimeType: params.mimeType,
-    sizeBytes: params.buffer.byteLength,
-    consentGiven: params.consentGiven,
-    createdAt: now,
-  };
+  const inserted = db
+    .prepare(`SELECT * FROM application_documents WHERE id = ?`)
+    .get(id);
+  return mapDocumentRow(inserted!);
+}
+
+export async function mirrorDocumentToVercelBlobIfConfigured(
+  userId: string,
+  documentId: string
+): Promise<void> {
+  if (!isVercelBlobConfigured()) return;
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT storage_key, encrypted_data FROM application_documents WHERE id = ? AND user_id = ?`
+    )
+    .get(documentId, userId);
+  if (!row || !row.encrypted_data) return;
+  try {
+    const url = await uploadEncryptedToVercelBlob(
+      String(row.storage_key),
+      Buffer.from(row.encrypted_data as Uint8Array)
+    );
+    if (url) {
+      db.prepare(
+        `UPDATE application_documents SET blob_url = ?, storage_provider = 'vercel_blob_encrypted' WHERE id = ? AND user_id = ?`
+      ).run(url, documentId, userId);
+    }
+  } catch {
+    // Keep encrypted SQLite/local copy intact if external Blob call fails
+  }
+}
+
+export function confirmUserDocumentDetails(params: {
+  userId: string;
+  documentId: string;
+  confirmedFields: DocumentExtractedFields;
+  verificationStatus?: "confirmed" | "rejected";
+  expiryDate?: string | null;
+  providerScope?: string;
+  label?: string;
+  syncToProfile?: boolean;
+}): ApplicationDocumentRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT * FROM application_documents WHERE id = ? AND user_id = ?`)
+    .get(params.documentId, params.userId);
+  if (!row) return null;
+
+  const now = new Date().toISOString();
+  const nextStatus = params.verificationStatus ?? "confirmed";
+  const nextExpiry =
+    params.expiryDate !== undefined
+      ? params.expiryDate
+      : params.confirmedFields.expiryDate ??
+        (row.expiry_date ? String(row.expiry_date) : null);
+  const nextScope =
+    params.providerScope ?? String(row.provider_scope || "general");
+  const nextLabel = params.label?.trim() || String(row.label);
+
+  db.prepare(
+    `UPDATE application_documents
+     SET confirmed_fields_json = ?,
+         verification_status = ?,
+         expiry_date = ?,
+         provider_scope = ?,
+         label = ?,
+         confirmed_at = ?
+     WHERE id = ? AND user_id = ?`
+  ).run(
+    JSON.stringify(params.confirmedFields),
+    nextStatus,
+    nextExpiry,
+    nextScope,
+    nextLabel,
+    now,
+    params.documentId,
+    params.userId
+  );
+
+  if (params.syncToProfile && nextStatus === "confirmed") {
+    const profile = getProfileByUserId(params.userId);
+    if (profile) {
+      const f = params.confirmedFields;
+      upsertProfile(params.userId, {
+        fullName: f.fullName?.trim() || profile.fullName,
+        phone: profile.phone,
+        educationLevel: profile.educationLevel,
+        institution: f.institution?.trim() || profile.institution,
+        fieldOfStudy: profile.fieldOfStudy,
+        yearOfStudy: profile.yearOfStudy,
+        graduationYear: profile.graduationYear,
+        gpaRaw: profile.gpaRaw,
+        gpaScale: profile.gpaScale,
+        age: profile.age,
+        annualFamilyIncomeInr:
+          f.annualIncomeInr != null
+            ? f.annualIncomeInr
+            : profile.annualFamilyIncomeInr,
+        country: profile.country,
+        stateRegion: f.stateRegion?.trim() || profile.stateRegion,
+        district: profile.district,
+        city: profile.city,
+        cityTier: profile.cityTier,
+        citizenship: profile.citizenship,
+        interests: profile.interests,
+        skills: profile.skills,
+        opportunityPreferences: profile.opportunityPreferences,
+        firstGeneration: profile.firstGeneration,
+        financialNeedEligible: profile.financialNeedEligible,
+        underrepresentedStem: profile.underrepresentedStem,
+        remoteOnly: profile.remoteOnly,
+        onboardingCompleted: profile.onboardingCompleted,
+      });
+    }
+  }
+
+  const updated = db
+    .prepare(`SELECT * FROM application_documents WHERE id = ? AND user_id = ?`)
+    .get(params.documentId, params.userId);
+  return updated ? mapDocumentRow(updated) : null;
 }
 
 export function getUserDocumentWithPath(
@@ -1380,6 +1660,41 @@ export function getUserDocumentWithPath(
   return { record: mapDocumentRow(row), filePath: resolved };
 }
 
+export async function readDecryptedUserDocument(
+  userId: string,
+  documentId: string
+): Promise<{ record: ApplicationDocumentRecord; bytes: Buffer } | null> {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT * FROM application_documents WHERE id = ? AND user_id = ?`)
+    .get(documentId, userId);
+  if (!row) return null;
+
+  const record = mapDocumentRow(row);
+  const ivHex = String(row.encryption_iv ?? "");
+  const tagHex = String(row.encryption_tag ?? "");
+
+  let ciphertext: Buffer | null = null;
+  if (row.encrypted_data) {
+    ciphertext = Buffer.from(row.encrypted_data as Uint8Array);
+  } else {
+    const withPath = getUserDocumentWithPath(userId, documentId);
+    if (withPath && fs.existsSync(withPath.filePath)) {
+      ciphertext = fs.readFileSync(withPath.filePath);
+    } else if (row.blob_url) {
+      ciphertext = await downloadEncryptedFromVercelBlob(String(row.blob_url));
+    }
+  }
+
+  if (!ciphertext) return null;
+
+  if (ivHex && tagHex) {
+    const plain = decryptPrivateBuffer(ciphertext, ivHex, tagHex);
+    return { record, bytes: plain };
+  }
+  return { record, bytes: ciphertext };
+}
+
 export function attachVaultDocumentToApplication(
   userId: string,
   documentId: string,
@@ -1388,14 +1703,31 @@ export function attachVaultDocumentToApplication(
   label: string,
   taskId?: string | null
 ): ApplicationDocumentRecord | null {
+  const db = getDb();
+  const row = db
+    .prepare(`SELECT * FROM application_documents WHERE id = ? AND user_id = ?`)
+    .get(documentId, userId);
+  if (!row) return null;
   const source = getUserDocumentWithPath(userId, documentId);
   if (!source) return null;
   const app = getApplicationForUser(userId, applicationId);
   if (!app) return null;
 
-  const buffer = fs.existsSync(source.filePath)
-    ? fs.readFileSync(source.filePath)
-    : Buffer.from("");
+  let plainBuffer: Buffer = Buffer.from("");
+  const ivHex = String(row.encryption_iv ?? "");
+  const tagHex = String(row.encryption_tag ?? "");
+  const rawBytes = row.encrypted_data
+    ? Buffer.from(row.encrypted_data as Uint8Array)
+    : fs.existsSync(source.filePath)
+      ? fs.readFileSync(source.filePath)
+      : null;
+
+  if (rawBytes) {
+    plainBuffer =
+      ivHex && tagHex
+        ? decryptPrivateBuffer(rawBytes, ivHex, tagHex)
+        : rawBytes;
+  }
 
   return createUserDocument({
     userId,
@@ -1405,16 +1737,24 @@ export function attachVaultDocumentToApplication(
     label,
     fileName: source.record.fileName,
     mimeType: source.record.mimeType,
-    buffer,
+    buffer: plainBuffer,
     consentGiven: true,
     taskId,
+    extractedFields: source.record.confirmedFields || source.record.extractedFields,
+    expiryDate: source.record.expiryDate,
+    providerScope: source.record.providerScope,
+    verificationStatus: source.record.verificationStatus,
   });
 }
 
 export function deleteUserDocument(userId: string, documentId: string): boolean {
+  const db = getDb();
+  const rawRow = db
+    .prepare(`SELECT blob_url FROM application_documents WHERE id = ? AND user_id = ?`)
+    .get(documentId, userId);
   const found = getUserDocumentWithPath(userId, documentId);
   if (!found) return false;
-  const db = getDb();
+
   const res = db
     .prepare(`DELETE FROM application_documents WHERE id = ? AND user_id = ?`)
     .run(documentId, userId);
@@ -1429,6 +1769,9 @@ export function deleteUserDocument(userId: string, documentId: string): boolean 
     } catch {
       // Ignore cleanup errors
     }
+  }
+  if (Number(res.changes) > 0 && rawRow?.blob_url) {
+    void deleteFromVercelBlob(String(rawRow.blob_url));
   }
   if (found.record.applicationId) {
     addApplicationTimelineEvent(
@@ -1638,13 +1981,20 @@ export function submitUserFeedback(params: {
 
 export function dismissNotification(userId: string, notifKey: string): void {
   const db = getDb();
+  const now = new Date().toISOString();
   db.prepare(
     `INSERT OR IGNORE INTO dismissed_notifications (user_id, notif_key, dismissed_at)
      VALUES (?, ?, ?)`
-  ).run(userId, notifKey, new Date().toISOString());
+  ).run(userId, notifKey, now);
+  db.prepare(
+    `UPDATE in_app_notifications SET dismissed_at = ?, is_read = 1 WHERE user_id = ? AND (id = ? OR dedupe_key = ?)`
+  ).run(now, userId, notifKey, notifKey);
 }
 
-export function listInAppNotifications(userId: string): InAppNotification[] {
+export function listInAppNotifications(
+  userId: string,
+  referenceDateIso = getTodayIsoDate()
+): InAppNotification[] {
   const prefs = getUserPreferences(userId);
   if (!prefs.inAppRemindersEnabled) return [];
 
@@ -1657,11 +2007,34 @@ export function listInAppNotifications(userId: string): InAppNotification[] {
   const profile = getProfileByUserId(userId);
   const saved = listSavedOpportunities(userId);
   const apps = listApplications(userId);
+  const docs = listUserDocuments(userId);
   const notifications: InAppNotification[] = [];
   const nowIso = new Date().toISOString();
-  const nowRef = new Date("2026-11-29T00:00:00Z").getTime();
+  const nowRef = new Date(referenceDateIso + "T00:00:00Z").getTime();
 
-  // Check active applications for closing deadlines or pending checklists
+  // 1. Persisted event-driven notifications (new matching verified opportunities & application updates)
+  const persistedRows = db
+    .prepare(
+      `SELECT * FROM in_app_notifications
+       WHERE user_id = ? AND dismissed_at IS NULL
+       ORDER BY created_at DESC LIMIT 10`
+    )
+    .all(userId);
+  for (const row of persistedRows) {
+    const id = String(row.id);
+    if (dismissed.has(id) || dismissed.has(String(row.dedupe_key))) continue;
+    notifications.push({
+      id,
+      type: (row.type as InAppNotification["type"]) || "application_update",
+      title: String(row.title),
+      message: String(row.message),
+      href: String(row.href),
+      severity: (row.severity as InAppNotification["severity"]) || "info",
+      createdAt: String(row.created_at),
+    });
+  }
+
+  // 2. Active application closing deadlines & missing mandatory documents
   for (const app of apps) {
     if (
       app.status === "submitted" ||
@@ -1676,7 +2049,7 @@ export function listInAppNotifications(userId: string): InAppNotification[] {
     if (app.opportunity.deadlineType === "fixed") {
       const target = new Date(app.opportunity.deadline + "T00:00:00Z").getTime();
       const diffDays = Math.ceil((target - nowRef) / (1000 * 60 * 60 * 24));
-      if (diffDays >= 0 && diffDays <= Math.max(prefs.deadlineReminderDays, 14)) {
+      if (diffDays >= 0 && diffDays <= prefs.deadlineReminderDays) {
         const id = `deadline-app-${app.id}`;
         if (!dismissed.has(id)) {
           notifications.push({
@@ -1691,14 +2064,61 @@ export function listInAppNotifications(userId: string): InAppNotification[] {
         }
       }
     }
+
+    const docReqs = app.opportunity.documentRequirements ?? [];
+    const uploadedKeys = new Set((app.documents ?? []).map((d) => d.docTypeKey));
+    const missingMandatory = docReqs.filter(
+      (req) => req.mandatory && !uploadedKeys.has(req.docTypeKey)
+    );
+    if (missingMandatory.length > 0) {
+      const id = `missing-docs-${app.id}`;
+      if (!dismissed.has(id)) {
+        notifications.push({
+          id,
+          type: "missing_document",
+          title: `${missingMandatory.length} mandatory doc(s) missing for ${app.opportunity.title}`,
+          message: `Missing: ${missingMandatory.map((d) => d.label).join(", ")}. Attach from Vault or upload before deadline.`,
+          href: `/opportunities/${app.opportunity.slug}/apply`,
+          severity: "warning",
+          createdAt: app.updatedAt || nowIso,
+        });
+      }
+    }
   }
 
-  // Check saved opportunities closing soon (even if application hasn't started yet)
+  // 3. Vault document expiry alerts (expired or expiring within 30 days)
+  for (const doc of docs) {
+    if (!doc.expiryDate || doc.applicationId) continue;
+    const expired = isDocumentExpired(doc.expiryDate, referenceDateIso);
+    const expMs = new Date(doc.expiryDate + "T00:00:00Z").getTime();
+    const diffDays = Math.ceil((expMs - nowRef) / (1000 * 60 * 60 * 24));
+    if (expired || (diffDays >= 0 && diffDays <= 30)) {
+      const id = `doc-expiry-${doc.id}`;
+      if (!dismissed.has(id)) {
+        notifications.push({
+          id,
+          type: "expiring_document",
+          title: expired
+            ? `Expired document: ${doc.label}`
+            : `Document expiring soon: ${doc.label}`,
+          message: expired
+            ? `"${doc.fileName}" expired on ${doc.expiryDate}. Upload a fresh copy before reusing.`
+            : `"${doc.fileName}" expires on ${doc.expiryDate} (${diffDays} days left).`,
+          href: "/profile",
+          severity: "warning",
+          createdAt: doc.createdAt || nowIso,
+        });
+      }
+    }
+  }
+
+  // 4. Saved opportunities closing soon
   const appOppIds = new Set(apps.map((a) => a.opportunityId));
   for (const item of saved) {
     if (appOppIds.has(item.opportunityId)) continue;
     if (
-      getOpportunityLifecycleStatus(item.opportunity) === "closing_soon"
+      getOpportunityLifecycleStatus(item.opportunity, referenceDateIso) ===
+      "closing_soon"
     ) {
       const id = `deadline-saved-${item.opportunityId}`;
       if (!dismissed.has(id)) {
@@ -1715,7 +2135,7 @@ export function listInAppNotifications(userId: string): InAppNotification[] {
     }
   }
 
-  // Profile completeness reminder
+  // 5. Profile completeness reminder
   if (
     !profile ||
     !profile.stateRegion ||
@@ -1737,5 +2157,5 @@ export function listInAppNotifications(userId: string): InAppNotification[] {
     }
   }
 
-  return notifications.slice(0, 8);
+  return notifications.slice(0, 12);
 }

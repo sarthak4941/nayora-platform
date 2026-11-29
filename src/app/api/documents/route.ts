@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 import path from "node:path";
 import { getSessionUser } from "@/lib/auth";
+import { extractDocumentFields } from "@/lib/document-extractor";
 import {
   attachVaultDocumentToApplication,
   createUserDocument,
   listUserDocuments,
+  mirrorDocumentToVercelBlobIfConfigured,
 } from "@/lib/repository";
+import { pushUserWorkspaceToTurso } from "@/lib/turso";
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -90,6 +93,7 @@ export async function POST(request: Request) {
           { status: 404 }
         );
       }
+      await pushUserWorkspaceToTurso(user.id);
       return NextResponse.json({ ok: true, document: attached });
     }
 
@@ -160,6 +164,17 @@ export async function POST(request: Request) {
       "supporting_doc";
     const label =
       String(formData.get("label") ?? file.name).trim() || file.name;
+    const providerScope =
+      String(formData.get("providerScope") ?? "general").trim() || "general";
+    const expiryRaw = String(formData.get("expiryDate") ?? "").trim();
+    const expiryDate = /^\d{4}-\d{2}-\d{2}$/.test(expiryRaw) ? expiryRaw : null;
+
+    const extractedFields = await extractDocumentFields({
+      buffer,
+      mimeType,
+      fileName: file.name,
+      docTypeKey,
+    });
 
     const created = createUserDocument({
       userId: user.id,
@@ -172,9 +187,20 @@ export async function POST(request: Request) {
       buffer,
       consentGiven: true,
       taskId: taskIdRaw || null,
+      extractedFields,
+      expiryDate: expiryDate ?? extractedFields.expiryDate ?? null,
+      providerScope,
+      verificationStatus: "pending_confirmation",
     });
 
-    return NextResponse.json({ ok: true, document: created });
+    await mirrorDocumentToVercelBlobIfConfigured(user.id, created.id);
+    await pushUserWorkspaceToTurso(user.id);
+
+    return NextResponse.json({
+      ok: true,
+      document: created,
+      requiresConfirmation: true,
+    });
   } catch (err) {
     if (err instanceof Error && err.message === "APPLICATION_NOT_FOUND") {
       return NextResponse.json(

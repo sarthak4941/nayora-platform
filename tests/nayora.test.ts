@@ -24,6 +24,8 @@ import {
 } from "../src/lib/db.ts";
 import {
   authenticateUser,
+  confirmExternalSubmission,
+  confirmUserDocumentDetails,
   createOrGetApplication,
   createUserAccount,
   createUserDocument,
@@ -38,9 +40,12 @@ import {
   getUserDocumentWithPath,
   getUserPreferences,
   listApplications,
+  listInAppNotifications,
   listRecentlyViewed,
   listSavedOpportunities,
   listSearchHistory,
+  promoteUserRole,
+  readDecryptedUserDocument,
   recordRecentlyViewed,
   recordSearchHistory,
   saveOpportunityForUser,
@@ -51,13 +56,39 @@ import {
   upsertUserPreferences,
 } from "../src/lib/repository.ts";
 import { getOpportunityLifecycleStatus } from "../src/lib/india-data.ts";
-import { signSessionToken, verifySessionToken } from "../src/lib/session-token.ts";
 import {
+  signDocumentAccessToken,
+  signSessionToken,
+  verifyDocumentAccessToken,
+  verifySessionToken,
+} from "../src/lib/session-token.ts";
+import {
+  clearCopilotRateLimitsForTests,
+  consumeCopilotRateLimit,
   DEFAULT_GEMINI_MODEL,
   getCopilotConfigurationStatus,
   getServerGeminiApiKey,
   runOpportunityCopilot,
 } from "../src/lib/copilot.ts";
+import { extractDocumentFields, extractTextFromPdfBuffer } from "../src/lib/document-extractor.ts";
+import { matchDocumentsForOpportunity } from "../src/lib/document-matcher.ts";
+import {
+  approveAndPublishCandidate,
+  ingestCandidateRecord,
+  isStudentOpportunityRelevantText,
+  listOpportunityReports,
+  listOpportunitySources,
+  parseRssOrAtomFeed,
+  resolveOpportunityReport,
+  submitOpportunityReport,
+  verifyPublishedOpportunityUrls,
+} from "../src/lib/ingestion.ts";
+import {
+  normalizeTursoHttpEndpoint,
+  pullCatalogFromTursoToLocalSqlite,
+  pushCatalogAndLogsToTurso,
+} from "../src/lib/turso.ts";
+import { decryptPrivateBuffer, encryptPrivateBuffer } from "../src/lib/storage.ts";
 import {
   DEMO_ACCOUNT_CREDENTIALS,
   SEED_OPPORTUNITIES,
@@ -495,7 +526,7 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
     assert.equal(unchangedOther?.displayName, "Priya Nair");
   });
 
-  it("reads strictly process.env.GEMINI_API_KEY on server, uses fast Flash-Lite model, and avoids false live claims", async () => {
+  it("reads strictly process.env.GEMINI_API_KEY on server, uses fast Flash-Lite model, enforces strict error mode & rate limiting", async () => {
     assert.equal(DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite");
 
     const savedGemini = process.env.GEMINI_API_KEY;
@@ -504,6 +535,7 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
     delete process.env.GEMINI_API_KEY;
     delete process.env.OPENAI_API_KEY;
     process.env.GOOGLE_API_KEY = "AIzaSy-should-not-be-used-as-gemini-key";
+    clearCopilotRateLimitsForTests();
 
     try {
       assert.equal(getServerGeminiApiKey(), "");
@@ -513,7 +545,7 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
 
       const strictRes = await runOpportunityCopilot({
         actionType: "custom_question",
-        message: "What is NAYORA?",
+        message: "Mere liye kaun si scholarships open hain?",
         profile: null,
         opportunity: null,
         evaluation: null,
@@ -523,7 +555,17 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
       assert.equal(strictRes.httpStatus, 503);
       assert.equal(strictRes.isSimulated, false);
       assert.doesNotMatch(strictRes.error || "", /AIzaSy/i);
+      assert.match(strictRes.error || "", /unavailable|offline|gemini|not configured/i);
+
+      for (let i = 0; i < 20; i++) {
+        const hit = consumeCopilotRateLimit("rate-test-user", 1000 + i);
+        assert.equal(hit.allowed, true);
+      }
+      const blocked = consumeCopilotRateLimit("rate-test-user", 1050);
+      assert.equal(blocked.allowed, false);
+      assert.ok(blocked.retryAfterSeconds >= 1);
     } finally {
+      clearCopilotRateLimitsForTests();
       if (savedGemini === undefined) delete process.env.GEMINI_API_KEY;
       else process.env.GEMINI_API_KEY = savedGemini;
       if (savedGoogle === undefined) delete process.env.GOOGLE_API_KEY;
@@ -531,5 +573,307 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
       if (savedOpenAi === undefined) delete process.env.OPENAI_API_KEY;
       else process.env.OPENAI_API_KEY = savedOpenAi;
     }
+  });
+
+  it("encrypts private documents with AES-256-GCM, verifies signed URLs, extracts fields, confirms & syncs profile", async () => {
+    const plain = Buffer.from(
+      "%PDF-1.4\n(Name: Priya Nair) Tj\n(Institution: COEP Technological University) Tj\n(CGPA: 8.95) Tj\n(Income: Rs 240000) Tj\n(Certificate No: CERT-MH-2026-991) Tj\n%%EOF"
+    );
+    const enc = encryptPrivateBuffer(plain);
+    assert.notEqual(enc.ciphertext.toString("utf8"), plain.toString("utf8"));
+    const dec = decryptPrivateBuffer(enc.ciphertext, enc.ivHex, enc.tagHex);
+    assert.equal(dec.toString("utf8"), plain.toString("utf8"));
+
+    const extracted = extractTextFromPdfBuffer(plain);
+    assert.match(extracted, /Priya Nair/);
+
+    const fields = await extractDocumentFields({
+      buffer: plain,
+      mimeType: "application/pdf",
+      fileName: "transcript.pdf",
+      docTypeKey: "academic_transcript",
+    });
+    assert.equal(fields.extractionMethod, "pdf_text");
+    assert.equal(fields.annualIncomeInr, 240000);
+
+    const student = createUserAccount(
+      `enc-${Date.now()}@nayora.test`,
+      "StrongPass!2026",
+      "Temp Name"
+    );
+    upsertProfile(student.id, {
+      fullName: "Temp Name",
+      phone: "+91 9822001122",
+      educationLevel: "undergraduate",
+      institution: "Old College",
+      fieldOfStudy: "Computer Engineering",
+      yearOfStudy: "3rd Year",
+      graduationYear: 2027,
+      gpaRaw: 8.5,
+      gpaScale: "10.0",
+      age: 20,
+      annualFamilyIncomeInr: 400000,
+      country: "India",
+      stateRegion: "Maharashtra",
+      district: "Pune",
+      city: "Pune",
+      cityTier: "tier_1",
+      citizenship: "India",
+      interests: ["AI"],
+      skills: ["Python"],
+      opportunityPreferences: ["scholarship"],
+      firstGeneration: null,
+      financialNeedEligible: true,
+      underrepresentedStem: null,
+      remoteOnly: false,
+    });
+
+    const doc = createUserDocument({
+      userId: student.id,
+      applicationId: null,
+      opportunityId: null,
+      docTypeKey: "academic_transcript",
+      label: "B.Tech Sem 5 Marksheet",
+      fileName: "transcript.pdf",
+      mimeType: "application/pdf",
+      buffer: plain,
+      consentGiven: true,
+      extractedFields: fields,
+      expiryDate: "2028-12-31",
+      providerScope: "general",
+      verificationStatus: "pending_confirmation",
+    });
+
+    assert.equal(doc.verificationStatus, "pending_confirmation");
+    assert.ok(doc.signedUrl);
+    const urlObj = new URL(doc.signedUrl!, "http://localhost");
+    assert.equal(
+      verifyDocumentAccessToken(
+        doc.id,
+        student.id,
+        urlObj.searchParams.get("token"),
+        urlObj.searchParams.get("exp")
+      ),
+      true
+    );
+    assert.equal(
+      verifyDocumentAccessToken(
+        doc.id,
+        "wrong-user",
+        urlObj.searchParams.get("token"),
+        urlObj.searchParams.get("exp")
+      ),
+      false
+    );
+    const validSig = signDocumentAccessToken(doc.id, student.id, 300);
+    assert.equal(
+      verifyDocumentAccessToken(
+        doc.id,
+        student.id,
+        validSig.token,
+        String(Math.floor(Date.now() / 1000) - 60)
+      ),
+      false
+    );
+
+    const decryptedRead = await readDecryptedUserDocument(student.id, doc.id);
+    assert.ok(decryptedRead);
+    assert.equal(decryptedRead.bytes.toString("utf8"), plain.toString("utf8"));
+
+    const opp = getAllOpportunities()[0];
+    const beforeConfirm = matchDocumentsForOpportunity(opp, [doc], "2026-11-29");
+    assert.equal(beforeConfirm.needsVerificationCount >= 1 || beforeConfirm.missingCount >= 1, true);
+
+    const confirmed = confirmUserDocumentDetails({
+      userId: student.id,
+      documentId: doc.id,
+      verificationStatus: "confirmed",
+      confirmedFields: {
+        fullName: "Priya Nair Confirmed",
+        institution: "COEP Technological University",
+        annualIncomeInr: 240000,
+        extractionMethod: "pdf_text",
+        confidenceNote: "Verified by unit test",
+      },
+      providerScope: "general_verified",
+      syncToProfile: true,
+    });
+    assert.equal(confirmed?.verificationStatus, "confirmed");
+    const syncedProfile = getProfileByUserId(student.id);
+    assert.equal(syncedProfile?.fullName, "Priya Nair Confirmed");
+    assert.equal(syncedProfile?.institution, "COEP Technological University");
+    assert.equal(syncedProfile?.annualFamilyIncomeInr, 240000);
+
+    const expiredDoc = { ...confirmed!, expiryDate: "2025-01-01" };
+    const afterExpire = matchDocumentsForOpportunity(opp, [expiredDoc], "2026-11-29");
+    assert.ok(afterExpire.expiredCount >= 1 || afterExpire.missingCount >= 1);
+
+    deleteUserDocument(student.id, doc.id);
+  });
+
+  it("handles external portal submission confirmation, RSS/candidate ingestion, matching student alerts, and reports", () => {
+    const rssXml = `<rss version="2.0"><channel>
+      <item>
+        <title>AICTE Saksham Scholarship 2027</title>
+        <link>https://scholarships.gov.in/saksham-2027</link>
+        <description>Official scheme for technical students</description>
+      </item>
+      <item>
+        <title>Blocked Local SSRF Link</title>
+        <link>http://127.0.0.1:8080/internal</link>
+        <description>Should be filtered out</description>
+      </item>
+    </channel></rss>`;
+    const feedItems = parseRssOrAtomFeed(rssXml);
+    assert.equal(feedItems.length, 1);
+    assert.equal(feedItems[0].title, "AICTE Saksham Scholarship 2027");
+
+    assert.ok(listOpportunitySources().length >= 4);
+
+    const first = ingestCandidateRecord({
+      sourceId: null,
+      title: "AICTE Saksham Test Scheme 2027",
+      organization: "AICTE",
+      category: "scholarship",
+      summary: "Support for Indian students",
+      officialUrl: "https://scholarships.gov.in/saksham-test-2027",
+      deadline: "2027-06-30",
+      deadlineType: "fixed",
+      verificationStatus: "source_verified",
+      sourceHttpStatus: 200,
+    });
+    assert.equal(first.duplicate, false);
+    assert.ok(first.candidate);
+
+    const dup = ingestCandidateRecord({
+      sourceId: null,
+      title: "AICTE Saksham Test Scheme 2027",
+      organization: "AICTE",
+      summary: "Duplicate test",
+      officialUrl: "https://scholarships.gov.in/saksham-test-2027",
+    });
+    assert.equal(dup.duplicate, true);
+
+    const adminUser = createUserAccount(
+      `admin-${Date.now()}@nayora.test`,
+      "AdminPass!2026",
+      "Admin Reviewer"
+    );
+    const promoted = promoteUserRole(adminUser.id, "admin");
+    assert.equal(promoted, true);
+    const adminAuth = authenticateUser(adminUser.email, "AdminPass!2026");
+    assert.equal(adminAuth?.role, "admin");
+
+    const studentUser = createUserAccount(
+      `match-${Date.now()}@nayora.test`,
+      "StudentPass!2026",
+      "Match Student"
+    );
+    upsertProfile(studentUser.id, {
+      fullName: "Match Student",
+      educationLevel: "undergraduate",
+      institution: "IIT Bombay",
+      fieldOfStudy: "Mechanical Engineering",
+      yearOfStudy: "2nd Year",
+      graduationYear: 2028,
+      gpaRaw: 8.5,
+      gpaScale: "10.0",
+      age: 19,
+      annualFamilyIncomeInr: 200000,
+      country: "India",
+      stateRegion: "Maharashtra",
+      district: "Mumbai",
+      city: "Mumbai",
+      cityTier: "tier_1",
+      citizenship: "India",
+      interests: ["Engineering"],
+      skills: ["CAD"],
+      opportunityPreferences: ["scholarship"],
+      firstGeneration: false,
+      financialNeedEligible: true,
+      underrepresentedStem: false,
+      remoteOnly: false,
+    });
+
+    const published = approveAndPublishCandidate({
+      candidateId: first.candidate!.id,
+      reviewerUserId: adminUser.id,
+      markVerified: true,
+      reviewerNotes: "Verified in automated suite",
+    });
+    assert.ok(published);
+    assert.ok(published.notifiedStudents >= 1);
+
+    const notifs = listInAppNotifications(studentUser.id, "2026-11-29");
+    assert.ok(
+      notifs.some(
+        (n) =>
+          n.type === "new_opportunity" &&
+          n.href === `/opportunities/${published.slug}`
+      )
+    );
+
+    const extApp = createOrGetApplication(
+      studentUser.id,
+      published.opportunityId,
+      "high"
+    );
+    const confirmedExt = confirmExternalSubmission(
+      studentUser.id,
+      extApp.id,
+      "NSP-ACK-77410",
+      "Submitted externally"
+    );
+    assert.equal(confirmedExt?.status, "submitted");
+    assert.equal(confirmedExt?.referenceId, "NSP-ACK-77410");
+
+    const rep = submitOpportunityReport({
+      opportunityId: published.opportunityId,
+      userId: studentUser.id,
+      reason: "wrong_deadline",
+      details: "Deadline extended on official portal circular.",
+    });
+    assert.equal(rep.status, "open");
+    assert.ok(listOpportunityReports().some((r) => r.id === rep.id));
+    assert.equal(
+      resolveOpportunityReport(rep.id, "resolved", "Updated deadline."),
+      true
+    );
+  });
+
+  it("validates Vercel daily cron schedule, RSS opportunity relevance filtering, URL check boundaries, and Turso normalization", async () => {
+    const vercelCfg = JSON.parse(
+      fs.readFileSync(path.join(process.cwd(), "vercel.json"), "utf8")
+    ) as { crons?: Array<{ path: string; schedule: string }> };
+    assert.ok(Array.isArray(vercelCfg.crons) && vercelCfg.crons.length >= 1);
+    assert.equal(vercelCfg.crons![0].path, "/api/cron/ingest");
+    assert.equal(vercelCfg.crons![0].schedule, "0 6 * * *");
+
+    assert.equal(
+      isStudentOpportunityRelevantText(
+        "AICTE Pragati Scholarship Scheme Open for 2026-27",
+        "Eligible girl students can submit applications."
+      ),
+      true
+    );
+    assert.equal(
+      isStudentOpportunityRelevantText(
+        "Indian Railways Approves Final Location Survey for New Line",
+        "Ministry of Railways update."
+      ),
+      false
+    );
+
+    const urlCheck = await verifyPublishedOpportunityUrls(4);
+    assert.equal(urlCheck.flaggedCount, 0);
+
+    assert.equal(
+      normalizeTursoHttpEndpoint("libsql://nayora-prod.turso.io"),
+      "https://nayora-prod.turso.io/v2/pipeline"
+    );
+    const pullUnset = await pullCatalogFromTursoToLocalSqlite(true);
+    assert.equal(pullUnset.configured, false);
+    const pushUnset = await pushCatalogAndLogsToTurso();
+    assert.equal(pushUnset.configured, false);
   });
 });

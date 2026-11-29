@@ -16,11 +16,15 @@ import {
   getAllOpportunities,
   getOpportunityBySlugOrId,
   getProfileByUserId,
+  getUserPreferences,
   listApplications,
   listCopilotInteractions,
   listSavedOpportunities,
+  listUserDocuments,
   recordCopilotInteraction,
 } from "@/lib/repository";
+import { matchDocumentsForOpportunity } from "@/lib/document-matcher";
+import { listOpportunitySources } from "@/lib/ingestion";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -160,11 +164,23 @@ export async function POST(request: Request) {
       ? evaluateEligibility(profile, opportunity)
       : null;
 
+    const evaluatedCatalog = evaluateAllOpportunitiesForProfile(profile);
+    const verdictByOppId = new Map(
+      evaluatedCatalog.map((e) => [e.opportunity.id, e.evaluation.status])
+    );
+
+    const sourcesSummary = listOpportunitySources().map((s) => ({
+      name: s.name,
+      accessMode: s.accessMode,
+      lastSyncedAt: s.lastSyncedAt,
+    }));
+
     let studentSummary = undefined;
     if (user) {
-      const evaluated = evaluateAllOpportunitiesForProfile(profile);
       const saved = listSavedOpportunities(user.id);
       const apps = listApplications(user.id);
+      const vaultDocs = listUserDocuments(user.id);
+      const prefs = getUserPreferences(user.id);
       const activeWithDeadlines = apps
         .filter(
           (a) =>
@@ -175,13 +191,35 @@ export async function POST(request: Request) {
         .sort((a, b) =>
           a.opportunity.deadline.localeCompare(b.opportunity.deadline)
         );
+
+      const missingDocsAcrossApps: Array<{
+        title: string;
+        missingDocs: string[];
+      }> = [];
+      for (const app of apps) {
+        if (app.status === "submitted" || app.status === "withdrawn") continue;
+        const matchReport = matchDocumentsForOpportunity(
+          app.opportunity,
+          vaultDocs
+        );
+        const need = matchReport.items
+          .filter((item) => item.status !== "available")
+          .map((item) => `${item.label} (${item.status})`);
+        if (need.length > 0) {
+          missingDocsAcrossApps.push({
+            title: app.opportunity.title,
+            missingDocs: need,
+          });
+        }
+      }
+
       studentSummary = {
         savedCount: saved.length,
         activeApplicationCount: apps.length,
-        eligibleCount: evaluated.filter(
+        eligibleCount: evaluatedCatalog.filter(
           (e) => e.evaluation.status === "eligible"
         ).length,
-        needsInfoCount: evaluated.filter(
+        needsInfoCount: evaluatedCatalog.filter(
           (e) => e.evaluation.status === "needs_more_info"
         ).length,
         nearestDeadline: activeWithDeadlines[0]
@@ -190,11 +228,29 @@ export async function POST(request: Request) {
               deadline: activeWithDeadlines[0].opportunity.deadline,
             }
           : null,
+        preferredLanguage: prefs.language,
+        vaultDocumentsSummary: vaultDocs
+          .filter((d) => !d.applicationId)
+          .slice(0, 12)
+          .map(
+            (d) =>
+              `${d.label} (${d.fileName}, status=${d.verificationStatus || "pending_confirmation"}${
+                d.expiryDate ? `, expires=${d.expiryDate}` : ""
+              })`
+          ),
+        missingDocsAcrossApps: missingDocsAcrossApps.slice(0, 6),
+        activeApplicationsSummary: apps.slice(0, 8).map((a) => ({
+          title: a.opportunity.title,
+          status: a.status,
+          referenceId: a.referenceId ?? null,
+          deadline: a.opportunity.deadline,
+        })),
+        verifiedSourcesSummary: sourcesSummary,
       };
     }
 
     const catalogSummary = !opportunity
-      ? getAllOpportunities().map((item) => ({
+      ? evaluatedCatalog.map(({ opportunity: item, evaluation: ev }) => ({
           slug: item.slug,
           title: item.title,
           organization: item.organization,
@@ -203,6 +259,12 @@ export async function POST(request: Request) {
           deadline: item.deadline,
           deadlineType: item.deadlineType,
           verificationStatus: item.verificationStatus,
+          opportunityStatus: item.opportunityStatus,
+          officialUrl: item.officialUrl,
+          sourceName: item.sourceName,
+          sourceUrl: item.sourceUrl,
+          lastVerifiedAt: item.lastVerifiedAt,
+          eligibilityVerdict: verdictByOppId.get(item.id) || ev.status,
         }))
       : undefined;
 
