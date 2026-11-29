@@ -22,6 +22,9 @@ import {
   recordCopilotInteraction,
 } from "@/lib/repository";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
 const VALID_ACTIONS: CopilotActionType[] = [
   "explain_eligibility",
   "preparation_plan",
@@ -40,6 +43,11 @@ function getRateLimitClientKey(request: Request, userId?: string | null): string
 export async function GET() {
   const user = await getSessionUser();
   const status = getCopilotConfigurationStatus();
+  console.info(
+    `[NAYORA /api/copilot GET] configured=${status.configured} provider=${status.provider} model=${
+      status.model || "none"
+    }`
+  );
   const history = user ? listCopilotInteractions(user.id, 15) : [];
   return NextResponse.json({
     status,
@@ -207,10 +215,15 @@ export async function POST(request: Request) {
       evaluation,
       studentSummary,
       catalogSummary,
-      allowDemoFallback: true,
+      allowDemoFallback: false,
     });
 
     if (result.error) {
+      console.error(
+        `[NAYORA /api/copilot POST] error_status=${result.httpStatus ?? 502} mode=${
+          result.mode
+        }`
+      );
       return NextResponse.json(
         {
           error: result.error,

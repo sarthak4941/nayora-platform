@@ -10,7 +10,6 @@ import {
   ClipboardCheck,
   Copy,
   FileEdit,
-  KeyRound,
   RefreshCw,
   RotateCcw,
   Send,
@@ -192,7 +191,12 @@ export function CopilotClient({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [showSetupGuide, setShowSetupGuide] = useState(false);
+  const [liveVerifyStatus, setLiveVerifyStatus] = useState<
+    "ready_pending" | "live_verified" | "error" | "fallback"
+  >(() => (configStatus.configured ? "ready_pending" : "fallback"));
+  const [liveProviderText, setLiveProviderText] = useState<string>(
+    configStatus.label
+  );
 
   const selectedOpp = useMemo(
     () => opportunities.find((o) => o.id === selectedOppId) ?? null,
@@ -272,10 +276,15 @@ export function CopilotClient({
         error?: string;
         mode?: ChatMessage["mode"];
         providerLabel?: string;
+        isSimulated?: boolean;
         followUpPrompts?: string[];
       };
 
       if (!res.ok || data.error) {
+        setLiveVerifyStatus(res.status === 503 ? "fallback" : "error");
+        setLiveProviderText(
+          data.error || "Live AI request failed. Click Retry to test again."
+        );
         setMessages((prev) => [
           ...prev,
           {
@@ -283,12 +292,24 @@ export function CopilotClient({
             role: "assistant",
             content:
               data.error ||
-              "Live AI request could not be completed. Please verify your network or key and retry.",
+              "Live AI request could not be completed. Please retry.",
             isError: true,
             retryPayload: { actionType, text: customText },
           },
         ]);
         return;
+      }
+
+      if (data.mode === "live_gemini" && data.isSimulated === false) {
+        setLiveVerifyStatus("live_verified");
+        setLiveProviderText(
+          data.providerLabel
+            ? `Verified response from ${data.providerLabel}`
+            : "Verified live Gemini API response"
+        );
+      } else {
+        setLiveVerifyStatus("fallback");
+        setLiveProviderText(data.providerLabel || "Fallback response active");
       }
 
       setMessages((prev) => [
@@ -303,6 +324,8 @@ export function CopilotClient({
         },
       ]);
     } catch {
+      setLiveVerifyStatus("error");
+      setLiveProviderText("Unable to reach NAYORA Copilot endpoint.");
       setMessages((prev) => [
         ...prev,
         {
@@ -455,51 +478,33 @@ export function CopilotClient({
           )}
         </div>
 
-        {/* Provider / Setup Guide Card */}
-        <div className="nayora-panel rounded-2xl p-5 text-xs space-y-3">
+        {/* Live AI Status Card — displays LIVE GEMINI only after a real API response succeeds */}
+        <div className="nayora-panel rounded-2xl p-5 text-xs space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ny-text)]">
               <ShieldCheck className="h-4 w-4 text-[var(--ny-accent-text)]" />
               <span>AI Connection Status</span>
             </span>
             <span
+              data-testid="copilot-status-badge"
               className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                configStatus.configured
+                liveVerifyStatus === "live_verified"
                   ? "border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] text-[var(--ny-accent-text)]"
-                  : "border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] text-[var(--ny-gold-text)]"
+                  : liveVerifyStatus === "error"
+                    ? "border border-[var(--ny-danger-border)] bg-[var(--ny-danger-soft)] text-[var(--ny-danger-text)]"
+                    : "border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] text-[var(--ny-gold-text)]"
               }`}
             >
-              {configStatus.configured ? "Live Key Active" : "Simulated Demo"}
+              {liveVerifyStatus === "live_verified"
+                ? "LIVE GEMINI"
+                : liveVerifyStatus === "error"
+                  ? "API Error"
+                  : liveVerifyStatus === "ready_pending"
+                    ? "Ready"
+                    : "Fallback Status"}
             </span>
           </div>
-          <p className="text-[var(--ny-text-muted)]">{configStatus.label}</p>
-
-          {!configStatus.configured && (
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowSetupGuide((v) => !v)}
-                className="inline-flex items-center gap-1 font-semibold text-[var(--ny-accent-text)] hover:underline"
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                <span>
-                  {showSetupGuide
-                    ? "Hide live AI setup instructions"
-                    : "How to connect live Gemini or OpenAI"}
-                </span>
-              </button>
-              {showSetupGuide && (
-                <div className="mt-2.5 rounded-xl border border-[var(--ny-border)] bg-[var(--ny-surface-alt)] p-3 font-mono-code text-[11px] text-[var(--ny-text-secondary)]">
-                  <p>1. Copy `.env.example` to `.env.local`</p>
-                  <p className="mt-1">
-                    2. Set `GEMINI_API_KEY=...` (or `OPENAI_API_KEY=...`) on the
-                    server
-                  </p>
-                  <p className="mt-1">3. Restart `npm run dev` or `next start`</p>
-                </div>
-              )}
-            </div>
-          )}
+          <p className="text-[var(--ny-text-muted)]">{liveProviderText}</p>
         </div>
       </aside>
 

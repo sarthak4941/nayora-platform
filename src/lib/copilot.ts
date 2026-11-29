@@ -7,11 +7,14 @@ import type {
 import { EDUCATION_LEVEL_LABELS } from "./eligibility.ts";
 import { formatInr } from "./india-data.ts";
 
-export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const GEMINI_FALLBACK_MODELS = [
-  "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
 ] as const;
+
+export function getServerGeminiApiKey(): string {
+  return (process.env.GEMINI_API_KEY ?? "").trim();
+}
 export const MAX_COPILOT_MESSAGE_LENGTH = 1200;
 export const MAX_COPILOT_HISTORY_TURNS = 10;
 export const COPILOT_RATE_LIMIT_MAX_REQUESTS = 20;
@@ -108,31 +111,32 @@ export interface CopilotRunResult {
 export function getCopilotConfigurationStatus(): {
   configured: boolean;
   provider: "gemini" | "openai" | "demo";
+  model?: string;
   label: string;
 } {
-  const geminiKey =
-    process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
+  const geminiKey = getServerGeminiApiKey();
   if (geminiKey) {
     const configuredModel =
       process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
     return {
       configured: true,
       provider: "gemini",
-      label: `Connected: Google Gemini (${configuredModel})`,
+      model: configuredModel,
+      label: `Gemini configured (${configuredModel}) — awaiting verified live response`,
     };
   }
   if (process.env.OPENAI_API_KEY?.trim()) {
     return {
       configured: true,
       provider: "openai",
-      label: `Connected: OpenAI API (${process.env.OPENAI_MODEL || "gpt-4o-mini"})`,
+      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+      label: `OpenAI configured (${process.env.OPENAI_MODEL || "gpt-4o-mini"})`,
     };
   }
   return {
     configured: false,
     provider: "demo",
-    label:
-      "Simulated Fallback Mode (Add GEMINI_API_KEY in .env.local to enable live Gemini AI)",
+    label: "Live Gemini AI not configured on server — fallback guidance active",
   };
 }
 
@@ -364,7 +368,7 @@ function generateDeterministicDemoReply(
         ? `**Missing / Optional Info:** ${missingGaps.join(", ")}`
         : `**Profile Status:** Core eligibility details completed.`,
       ``,
-      `*(Simulated Fallback Response — connect GEMINI_API_KEY or OPENAI_API_KEY in .env.local for live LLM answers.)*`,
+      `*(Fallback guidance — live AI service unavailable right now.)*`,
     ].join("\n\n");
   }
 
@@ -482,7 +486,7 @@ function generateDeterministicDemoReply(
       glossaryLines,
       `**Record Details (${sourceTag}):** Income rule: ${opportunity.incomeCriteriaText} · Age rule: ${opportunity.ageCriteriaText}.`,
       ``,
-      `*(Simulated Fallback Mode — configure GEMINI_API_KEY or OPENAI_API_KEY in .env.local for live AI chat.)*`,
+      `*(Fallback guidance — live AI service unavailable right now.)*`,
     ].join("\n\n");
   }
 
@@ -568,7 +572,7 @@ function generateDeterministicDemoReply(
     `**Missing / Uncertain Info:** ${missingInfo}.`,
     `**Recommended Next Step:** Open **Application Tracker** to prepare the ${opportunity.requiredDocuments.length} required documents, or ask about deadlines, income limits, or specific terms.`,
     ``,
-    `*(Simulated Fallback Mode — no external AI API key is configured.)*`,
+    `*(Fallback guidance — live AI service unavailable right now.)*`,
   ].join("\n\n");
 }
 
@@ -642,7 +646,7 @@ export async function runOpportunityCopilot(params: {
     evaluation,
     studentSummary,
     catalogSummary,
-    allowDemoFallback = true,
+    allowDemoFallback = false,
   } = params;
   const systemPrompt = buildSystemContext(
     profile,
@@ -667,8 +671,13 @@ export async function runOpportunityCopilot(params: {
 
   const effectivePrompt = message.trim() || actionInstructionMap[actionType];
 
-  const geminiKey =
-    process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim();
+  const geminiKey = getServerGeminiApiKey();
+  console.info(
+    `[NAYORA Copilot] request_init hasGeminiKey=${Boolean(
+      geminiKey
+    )} env=${process.env.VERCEL_ENV || process.env.NODE_ENV || "unknown"} action=${actionType}`
+  );
+
   if (geminiKey) {
     const primaryModel =
       process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
@@ -701,16 +710,20 @@ export async function runOpportunityCopilot(params: {
             systemInstruction: systemPrompt,
             temperature: 0.35,
             maxOutputTokens: 1600,
-            abortSignal: AbortSignal.timeout(18000),
+            abortSignal: AbortSignal.timeout(8500),
           },
         });
 
         const text = validateModelOutput(response.text);
         if (!text) {
+          console.warn(
+            `[NAYORA Copilot] gemini_empty_response model=${model}`
+          );
           lastErrorClass = { kind: "other", status: 502 };
           continue;
         }
 
+        console.info(`[NAYORA Copilot] gemini_success model=${model}`);
         return {
           reply: text,
           mode: "live_gemini",
@@ -721,6 +734,11 @@ export async function runOpportunityCopilot(params: {
       } catch (err) {
         const classified = classifyGeminiError(err);
         lastErrorClass = classified;
+        console.error(
+          `[NAYORA Copilot] gemini_error model=${model} kind=${classified.kind} status=${
+            classified.status ?? "unknown"
+          }`
+        );
         if (classified.kind === "invalid_key") {
           return {
             reply: "",
@@ -729,25 +747,30 @@ export async function runOpportunityCopilot(params: {
             isSimulated: false,
             httpStatus: 502,
             error:
-              "Gemini API key appears invalid or unauthorized. Please check GEMINI_API_KEY in .env.local and restart the server.",
+              "Gemini API key appears invalid or unauthorized (HTTP 401/403). Please verify GEMINI_API_KEY in server configuration.",
           };
         }
-        if (classified.kind === "timeout") {
-          return {
-            reply: "",
-            mode: "live_gemini",
-            providerLabel: `Gemini (${model})`,
-            isSimulated: false,
-            httpStatus: 504,
-            error:
-              "Live Gemini AI request timed out after 18 seconds. Please retry.",
-          };
-        }
-        if (classified.kind === "transient" || classified.kind === "rate_limit") {
+        if (
+          classified.kind === "timeout" ||
+          classified.kind === "transient" ||
+          classified.kind === "rate_limit"
+        ) {
           continue;
         }
         break;
       }
+    }
+
+    if (lastErrorClass?.kind === "timeout") {
+      return {
+        reply: "",
+        mode: "live_gemini",
+        providerLabel: `Gemini (${lastModelUsed})`,
+        isSimulated: false,
+        httpStatus: 504,
+        error:
+          "Live Gemini AI request timed out across available models. Please retry.",
+      };
     }
 
     if (lastErrorClass?.kind === "rate_limit") {
@@ -758,7 +781,7 @@ export async function runOpportunityCopilot(params: {
         isSimulated: false,
         httpStatus: 429,
         error:
-          "Google Gemini API rate limit or quota was temporarily reached. Please wait a moment and try again.",
+          "Google Gemini API rate limit or quota was temporarily reached (HTTP 429). Please wait a moment and try again.",
       };
     }
 
@@ -768,8 +791,9 @@ export async function runOpportunityCopilot(params: {
       providerLabel: `Gemini (${lastModelUsed})`,
       isSimulated: false,
       httpStatus: 502,
-      error:
-        "Live Gemini AI service is temporarily unavailable or returned an empty response. Please try again shortly.",
+      error: `Live Gemini AI service failed (${
+        lastErrorClass?.status ? `HTTP ${lastErrorClass.status}` : "service error"
+      }). Please try again shortly.`,
     };
   }
 
@@ -859,14 +883,17 @@ export async function runOpportunityCopilot(params: {
   }
 
   if (!allowDemoFallback) {
+    console.warn(
+      `[NAYORA Copilot] unavailable: GEMINI_API_KEY missing and fallback disabled`
+    );
     return {
       reply: "",
       mode: "demo_simulated",
-      providerLabel: "Gemini API Not Configured",
+      providerLabel: "Live AI Unavailable",
       isSimulated: false,
       httpStatus: 503,
       error:
-        "Live Gemini AI is not configured on the server. Add a valid GEMINI_API_KEY in .env.local and restart the server.",
+        "Live Gemini AI service is not configured on the server right now. Please try again later.",
     };
   }
 

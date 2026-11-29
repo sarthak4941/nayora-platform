@@ -1,8 +1,14 @@
 import { NextResponse } from "next/server";
 import { getDbStorageInfo } from "@/lib/db";
 import { getAllOpportunities } from "@/lib/repository";
-import { getCopilotConfigurationStatus } from "@/lib/copilot";
+import {
+  DEFAULT_GEMINI_MODEL,
+  getCopilotConfigurationStatus,
+  getServerGeminiApiKey,
+} from "@/lib/copilot";
 import { isSessionSecretConfigured } from "@/lib/session-token";
+
+export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
@@ -10,11 +16,20 @@ export async function GET() {
     const opportunities = getAllOpportunities();
     const copilot = getCopilotConfigurationStatus();
     const hasSessionSecret = isSessionSecretConfigured();
+    const hasGeminiKey = Boolean(getServerGeminiApiKey());
+
+    console.info(
+      `[NAYORA /api/health] hasGeminiKey=${hasGeminiKey} provider=${copilot.provider} storageMode=${storage.mode}`
+    );
 
     return NextResponse.json({
       ok: true,
       opportunitiesCount: opportunities.length,
-      copilot,
+      copilot: {
+        ...copilot,
+        hasGeminiKey,
+        defaultModel: DEFAULT_GEMINI_MODEL,
+      },
       storage: {
         mode: storage.mode,
         isServerless: storage.isServerless,
@@ -23,6 +38,7 @@ export async function GET() {
       environment: {
         nodeVersion: process.version,
         hasSessionSecret,
+        vercelEnv: process.env.VERCEL_ENV || null,
       },
       timestamp: new Date().toISOString(),
     });

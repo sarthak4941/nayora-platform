@@ -52,7 +52,12 @@ import {
 } from "../src/lib/repository.ts";
 import { getOpportunityLifecycleStatus } from "../src/lib/india-data.ts";
 import { signSessionToken, verifySessionToken } from "../src/lib/session-token.ts";
-import { runOpportunityCopilot } from "../src/lib/copilot.ts";
+import {
+  DEFAULT_GEMINI_MODEL,
+  getCopilotConfigurationStatus,
+  getServerGeminiApiKey,
+  runOpportunityCopilot,
+} from "../src/lib/copilot.ts";
 import {
   DEMO_ACCOUNT_CREDENTIALS,
   SEED_OPPORTUNITIES,
@@ -218,11 +223,12 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
         profile: null,
         opportunity: target,
         evaluation: evalResult,
+        allowDemoFallback: true,
       });
 
       assert.equal(res.isSimulated, true);
       assert.equal(res.mode, "demo_simulated");
-      assert.match(res.reply, /Simulated Fallback/i);
+      assert.match(res.reply, /Fallback/i);
       assert.match(res.reply, /Student-Provided Info/i);
 
       const termRes = await runOpportunityCopilot({
@@ -231,6 +237,7 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
         profile: null,
         opportunity: target,
         evaluation: evalResult,
+        allowDemoFallback: true,
       });
       assert.match(termRes.reply, /Domicile Certificate/i);
       assert.match(termRes.reply, /resident of that Indian state/i);
@@ -379,6 +386,7 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
         profile: null,
         opportunity: null,
         evaluation: null,
+        allowDemoFallback: true,
       });
       assert.match(genReply.reply, /NAYORA/i);
       assert.ok((genReply.followUpPrompts?.length ?? 0) >= 2);
@@ -485,5 +493,43 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
 
     const unchangedOther = authenticateUser(otherUser.email, "StrongPass123!");
     assert.equal(unchangedOther?.displayName, "Priya Nair");
+  });
+
+  it("reads strictly process.env.GEMINI_API_KEY on server, uses fast Flash-Lite model, and avoids false live claims", async () => {
+    assert.equal(DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite");
+
+    const savedGemini = process.env.GEMINI_API_KEY;
+    const savedGoogle = process.env.GOOGLE_API_KEY;
+    const savedOpenAi = process.env.OPENAI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    process.env.GOOGLE_API_KEY = "AIzaSy-should-not-be-used-as-gemini-key";
+
+    try {
+      assert.equal(getServerGeminiApiKey(), "");
+      const status = getCopilotConfigurationStatus();
+      assert.equal(status.configured, false);
+      assert.equal(status.provider, "demo");
+
+      const strictRes = await runOpportunityCopilot({
+        actionType: "custom_question",
+        message: "What is NAYORA?",
+        profile: null,
+        opportunity: null,
+        evaluation: null,
+        allowDemoFallback: false,
+      });
+      assert.equal(strictRes.reply, "");
+      assert.equal(strictRes.httpStatus, 503);
+      assert.equal(strictRes.isSimulated, false);
+      assert.doesNotMatch(strictRes.error || "", /AIzaSy/i);
+    } finally {
+      if (savedGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = savedGemini;
+      if (savedGoogle === undefined) delete process.env.GOOGLE_API_KEY;
+      else process.env.GOOGLE_API_KEY = savedGoogle;
+      if (savedOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = savedOpenAi;
+    }
   });
 });
