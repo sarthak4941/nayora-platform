@@ -23,13 +23,13 @@ interface PersonaOption {
 
 const ARCHETYPE_SAMPLES: PersonaOption[] = [
   {
-    id: "aarav",
+    id: "sarthak",
     label: "B.Tech CS · Pune",
     context: "3rd Year · Maharashtra · 8.4 CGPA · First-Gen",
     targetOppId: "opp-meritbridge-stem-2027",
     profile: {
       userId: "sample-1",
-      fullName: "Aarav Sharma",
+      fullName: "Sarthak Patel",
       educationLevel: "undergraduate",
       institution: "GCOEP Pune",
       fieldOfStudy: "Computer Science & Engineering",
@@ -134,7 +134,7 @@ export function LandingPreview({
 }: {
   sampleOpportunities: Opportunity[];
 }) {
-  const [selectedId, setSelectedId] = useState<string>("aarav");
+  const [selectedId, setSelectedId] = useState<string>("sarthak");
 
   const activeSample =
     ARCHETYPE_SAMPLES.find((s) => s.id === selectedId) ?? ARCHETYPE_SAMPLES[0];

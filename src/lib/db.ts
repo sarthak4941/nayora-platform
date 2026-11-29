@@ -476,10 +476,34 @@ function seedDatabase(db: SqliteDatabase) {
   }
 
   const existingDemo = db
-    .prepare(`SELECT id FROM users WHERE email = ?`)
+    .prepare(`SELECT id, display_name FROM users WHERE email = ?`)
     .get(DEMO_ACCOUNT_CREDENTIALS.email);
 
-  if (!existingDemo) {
+  if (existingDemo) {
+    const existingDisplayName = String(existingDemo.display_name || "");
+    if (
+      /^(aarav sharma|sarthak patel)/i.test(existingDisplayName) &&
+      existingDisplayName !== DEMO_ACCOUNT_CREDENTIALS.displayName
+    ) {
+      db.prepare(`UPDATE users SET display_name = ? WHERE id = ?`).run(
+        DEMO_ACCOUNT_CREDENTIALS.displayName,
+        String(existingDemo.id)
+      );
+    }
+    const existingDemoProfile = db
+      .prepare(`SELECT full_name FROM student_profiles WHERE user_id = ?`)
+      .get(String(existingDemo.id));
+    const existingFullName = String(existingDemoProfile?.full_name || "");
+    if (
+      existingDemoProfile &&
+      /^(aarav sharma|sarthak patel)$/i.test(existingFullName) &&
+      existingFullName !== DEFAULT_DEMO_PROFILE.fullName
+    ) {
+      db.prepare(
+        `UPDATE student_profiles SET full_name = ?, updated_at = ? WHERE user_id = ?`
+      ).run(DEFAULT_DEMO_PROFILE.fullName, now, String(existingDemo.id));
+    }
+  } else {
     const demoUserId = "user-demo-aarav";
     db.prepare(
       `INSERT INTO users (id, email, password_hash, display_name, is_demo, created_at)

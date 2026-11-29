@@ -136,7 +136,7 @@ export function AuthPageClient({
         setServerError("Failed to launch demo session.");
         return;
       }
-      setSuccessMsg("Signed in as Demo Student (Aarav Sharma). Redirecting...");
+      setSuccessMsg("Signed in as Demo Student (Sarthak Patel). Redirecting...");
       router.push(safeNext);
       router.refresh();
     } finally {
@@ -403,7 +403,7 @@ export function AuthPageClient({
             Explore with a Pre-Filled Indian Student Account
           </h2>
           <p className="mt-2 text-xs leading-relaxed text-[var(--ny-text-secondary)]">
-            Sign in instantly as <strong>Aarav Sharma</strong> (3rd Year B.Tech
+            Sign in instantly as <strong>Sarthak Patel</strong> (3rd Year B.Tech
             CS, Government College of Engineering Pune, Maharashtra) to inspect
             live eligibility breakdowns, saved items, and document checklists.
           </p>

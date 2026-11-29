@@ -3,19 +3,35 @@
 import React from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { LogOut, Shield, SlidersHorizontal } from "lucide-react";
+import { LogOut, SlidersHorizontal } from "lucide-react";
 import type { UserAccount } from "@/types";
 import { useSession } from "./SessionProvider";
+
+function getInitials(displayName: string): string {
+  const cleanName = displayName.replace(/\s*\([^)]*\)\s*/g, " ").trim();
+  const words = cleanName.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return `${words[0][0]}${words[words.length - 1][0]}`.toUpperCase();
+  }
+  if (words.length === 1 && words[0].length > 0) {
+    return words[0].slice(0, 2).toUpperCase();
+  }
+  return "NY";
+}
 
 export function ProfileAccountHeader({ user }: { user: UserAccount }) {
   const router = useRouter();
   const { activateDemoAccount, logout } = useSession();
+  const initials = getInitials(user.displayName);
 
   return (
     <div className="mt-8 nayora-panel flex flex-wrap items-center justify-between gap-4 rounded-xl p-5">
       <div className="flex items-center gap-3">
-        <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] text-[var(--ny-accent-text)]">
-          <Shield className="h-5 w-5" />
+        <div
+          aria-label={`${user.displayName} avatar`}
+          className="flex h-11 w-11 items-center justify-center rounded-lg border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] font-display text-sm font-bold tracking-wide text-[var(--ny-accent-text)]"
+        >
+          {initials}
         </div>
         <div>
           <div className="flex flex-wrap items-center gap-2">

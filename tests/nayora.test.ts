@@ -31,7 +31,9 @@ import {
   deleteUserDocument,
   getAllOpportunities,
   getApplicationForUser,
+  getDemoUserAccount,
   getOpportunityBySlugOrId,
+  getProfileByUserId,
   getUploadStorageRoot,
   getUserDocumentWithPath,
   getUserPreferences,
@@ -51,7 +53,10 @@ import {
 import { getOpportunityLifecycleStatus } from "../src/lib/india-data.ts";
 import { signSessionToken, verifySessionToken } from "../src/lib/session-token.ts";
 import { runOpportunityCopilot } from "../src/lib/copilot.ts";
-import { SEED_OPPORTUNITIES } from "../src/lib/seed-data.ts";
+import {
+  DEMO_ACCOUNT_CREDENTIALS,
+  SEED_OPPORTUNITIES,
+} from "../src/lib/seed-data.ts";
 
 describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", () => {
   before(() => {
@@ -438,5 +443,47 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
       else process.env.NAYORA_UPLOAD_DIR = savedUploadDir;
       fs.rmSync(simDir, { recursive: true, force: true });
     }
+  });
+
+  it("seeds and migrates the demo student profile to Sarthak Patel while preserving login credentials and other users", () => {
+    const db = getDb();
+    const demoAccount = getDemoUserAccount();
+    assert.equal(demoAccount.displayName, "Sarthak Patel (Demo Student)");
+    assert.equal(demoAccount.email, DEMO_ACCOUNT_CREDENTIALS.email);
+
+    const demoProfile = getProfileByUserId(demoAccount.id);
+    assert.equal(demoProfile?.fullName, "Sarthak Patel");
+
+    const authCheck = authenticateUser(
+      DEMO_ACCOUNT_CREDENTIALS.email,
+      DEMO_ACCOUNT_CREDENTIALS.password
+    );
+    assert.ok(authCheck);
+    assert.equal(authCheck.displayName, "Sarthak Patel (Demo Student)");
+
+    // Create an unrelated user and verify legacy demo migration only updates the demo student
+    const otherUser = createUserAccount(
+      `other-${Date.now()}@example.com`,
+      "StrongPass123!",
+      "Priya Nair"
+    );
+    db.prepare(`UPDATE users SET display_name = ? WHERE id = ?`).run(
+      "Aarav Sharma (Demo Student)",
+      demoAccount.id
+    );
+    db.prepare(`UPDATE student_profiles SET full_name = ? WHERE user_id = ?`).run(
+      "Aarav Sharma",
+      demoAccount.id
+    );
+
+    resetDbCacheForTests();
+    getDb();
+
+    const migratedDemo = getDemoUserAccount();
+    assert.equal(migratedDemo.displayName, "Sarthak Patel (Demo Student)");
+    assert.equal(getProfileByUserId(migratedDemo.id)?.fullName, "Sarthak Patel");
+
+    const unchangedOther = authenticateUser(otherUser.email, "StrongPass123!");
+    assert.equal(unchangedOther?.displayName, "Priya Nair");
   });
 });

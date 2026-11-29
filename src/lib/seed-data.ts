@@ -3,14 +3,14 @@ import type { Opportunity, StudentProfile } from "../types/index.ts";
 export const DEMO_ACCOUNT_CREDENTIALS = {
   email: "aarav.sharma@nayora.demo",
   password: "NayoraDemo!2026",
-  displayName: "Aarav Sharma (Demo Student)",
+  displayName: "Sarthak Patel (Demo Student)",
 };
 
 export const DEFAULT_DEMO_PROFILE: Omit<
   StudentProfile,
   "userId" | "updatedAt"
 > = {
-  fullName: "Aarav Sharma",
+  fullName: "Sarthak Patel",
   educationLevel: "undergraduate",
   institution: "Government College of Engineering, Pune",
   fieldOfStudy: "Computer Science & Engineering",
