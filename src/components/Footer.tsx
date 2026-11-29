@@ -115,6 +115,14 @@ export function Footer() {
                   Student Sign In / Register
                 </Link>
               </li>
+              <li>
+                <Link
+                  href="/admin"
+                  className="transition-colors hover:text-[var(--ny-accent-text)]"
+                >
+                  Source &amp; Admin Portal
+                </Link>
+              </li>
             </ul>
           </div>
         </div>

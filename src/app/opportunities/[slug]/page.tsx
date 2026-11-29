@@ -19,6 +19,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { getSessionUser } from "@/lib/auth";
+import { matchDocumentsForOpportunity } from "@/lib/document-matcher";
 import { evaluateEligibility } from "@/lib/eligibility";
 import {
   LIFECYCLE_STATUS_LABELS,
@@ -29,8 +30,10 @@ import {
   getProfileByUserId,
   listApplications,
   listSavedOpportunities,
+  listUserDocuments,
   recordRecentlyViewed,
 } from "@/lib/repository";
+import { ReportIssueButton } from "@/components/ReportIssueButton";
 import {
   ApplicationTypeBadge,
   CategoryBadge,
@@ -79,7 +82,8 @@ export default async function OpportunityDetailPage({
   const totalTasks = app
     ? app.tasks.length
     : opportunity.requiredDocuments.length;
-  const docReqs = opportunity.documentRequirements ?? [];
+  const vaultDocs = user ? listUserDocuments(user.id) : [];
+  const docMatchReport = matchDocumentsForOpportunity(opportunity, vaultDocs);
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
@@ -486,46 +490,87 @@ export default async function OpportunityDetailPage({
               />
             </div>
 
-            <div className="mt-5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--ny-text-secondary)]">
-              <FileCheck2 className="h-4 w-4 text-[var(--ny-gold-text)]" />
-              <span>Required Documents</span>
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--ny-text-secondary)]">
+              <div className="flex items-center gap-2">
+                <FileCheck2 className="h-4 w-4 text-[var(--ny-gold-text)]" />
+                <span>Required Documents</span>
+              </div>
+              {user && (
+                <span className="text-[10px] font-medium normal-case text-[var(--ny-text-muted)]">
+                  Vault Ready: {docMatchReport.availableCount}/
+                  {docMatchReport.items.length}
+                </span>
+              )}
             </div>
             <ul className="mt-3 space-y-2.5">
-              {docReqs.length > 0
-                ? docReqs.map((doc) => (
-                    <li
-                      key={doc.id}
-                      className="rounded-xl border border-[var(--ny-border)] bg-[var(--ny-surface-alt)] px-3.5 py-2.5 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-[var(--ny-text)]">
-                          {doc.label}
-                        </span>
+              {docMatchReport.items.map((item) => {
+                const statusBadgeClass =
+                  item.status === "available"
+                    ? "border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] text-[var(--ny-accent-text)]"
+                    : item.status === "needs_verification"
+                      ? "border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] text-[var(--ny-gold-text)]"
+                      : "border border-[var(--ny-danger-border)] bg-[var(--ny-danger-soft)] text-[var(--ny-danger-text)]";
+                const statusLabel =
+                  item.status === "available"
+                    ? "Available in Vault"
+                    : item.status === "needs_verification"
+                      ? "Needs Verification"
+                      : item.status === "expired"
+                        ? "Expired"
+                        : "Missing";
+                return (
+                  <li
+                    key={item.requirementId}
+                    className="rounded-xl border border-[var(--ny-border)] bg-[var(--ny-surface-alt)] px-3.5 py-2.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="font-semibold text-[var(--ny-text)]">
+                        {item.label}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {user && (
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusBadgeClass}`}
+                          >
+                            {statusLabel}
+                          </span>
+                        )}
                         <span
                           className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                            doc.mandatory
+                            item.mandatory
                               ? "border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] text-[var(--ny-gold-text)]"
                               : "border border-[var(--ny-border)] text-[var(--ny-text-muted)]"
                           }`}
                         >
-                          {doc.mandatory ? "Mandatory" : "Optional"}
+                          {item.mandatory ? "Mandatory" : "Optional"}
                         </span>
                       </div>
-                      <p className="mt-1 text-[11px] text-[var(--ny-text-muted)]">
-                        Formats: {doc.acceptedFormats.join(", ").toUpperCase()} · Max{" "}
-                        {doc.maxSizeMb} MB
+                    </div>
+                    <p className="mt-1 text-[11px] text-[var(--ny-text-muted)]">
+                      Formats: {item.acceptedFormats.join(", ").toUpperCase()} ·
+                      Max {item.maxSizeMb} MB
+                    </p>
+                    {user && (
+                      <p className="mt-1 text-[11px] leading-relaxed text-[var(--ny-text-secondary)]">
+                        {item.reason}
                       </p>
-                    </li>
-                  ))
-                : opportunity.requiredDocuments.map((doc) => (
-                    <li
-                      key={doc}
-                      className="rounded-xl border border-[var(--ny-border)] bg-[var(--ny-surface-alt)] px-3.5 py-2.5 text-xs text-[var(--ny-text)]"
-                    >
-                      {doc}
-                    </li>
-                  ))}
+                    )}
+                  </li>
+                );
+              })}
             </ul>
+            {user &&
+              (docMatchReport.missingCount > 0 ||
+                docMatchReport.needsVerificationCount > 0 ||
+                docMatchReport.expiredCount > 0) && (
+                <Link
+                  href="/profile#document-vault"
+                  className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-[var(--ny-accent-text)] hover:underline"
+                >
+                  <span>Update or verify documents in your Document Vault</span>
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </Link>
+              )}
 
             <Link
               href={`/opportunities/${opportunity.slug}/apply`}
@@ -562,6 +607,21 @@ export default async function OpportunityDetailPage({
                   {opportunity.sourceName}
                 </dd>
               </div>
+              {opportunity.sourceUrl && (
+                <div className="flex justify-between gap-2 border-b border-[var(--ny-border)] pb-2">
+                  <dt className="text-[var(--ny-text-muted)]">Source Reference</dt>
+                  <dd className="max-w-[190px] truncate text-right font-mono-code text-[11px] text-[var(--ny-accent-text)]">
+                    <a
+                      href={opportunity.sourceUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="hover:underline"
+                    >
+                      {opportunity.sourceUrl}
+                    </a>
+                  </dd>
+                </div>
+              )}
               <div className="flex justify-between gap-2 border-b border-[var(--ny-border)] pb-2">
                 <dt className="text-[var(--ny-text-muted)]">
                   Last-Verified Date
@@ -599,6 +659,7 @@ export default async function OpportunityDetailPage({
                   domains so no real government endorsement or external scheme
                   claim is implied.
                 </p>
+                <ReportIssueButton slug={opportunity.slug} />
               </div>
             </dl>
           </section>

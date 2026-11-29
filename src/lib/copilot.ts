@@ -7,10 +7,10 @@ import type {
 import { EDUCATION_LEVEL_LABELS } from "./eligibility.ts";
 import { formatInr } from "./india-data.ts";
 
-export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash";
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const GEMINI_FALLBACK_MODELS = [
-  "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
+  "gemini-3.6-flash",
 ] as const;
 export const MAX_COPILOT_MESSAGE_LENGTH = 1200;
 export const MAX_COPILOT_HISTORY_TURNS = 10;
@@ -82,6 +82,20 @@ export interface CopilotStudentSummary {
   eligibleCount: number;
   needsInfoCount: number;
   nearestDeadline?: { title: string; deadline: string } | null;
+  preferredLanguage?: "en" | "hi";
+  vaultDocumentsSummary?: string[];
+  missingDocsAcrossApps?: Array<{ title: string; missingDocs: string[] }>;
+  activeApplicationsSummary?: Array<{
+    title: string;
+    status: string;
+    referenceId?: string | null;
+    deadline: string;
+  }>;
+  verifiedSourcesSummary?: Array<{
+    name: string;
+    accessMode: string;
+    lastSyncedAt: string | null;
+  }>;
 }
 
 export interface CopilotCatalogItemSummary {
@@ -93,6 +107,19 @@ export interface CopilotCatalogItemSummary {
   deadline: string;
   deadlineType: string;
   verificationStatus: string;
+  opportunityStatus?: string;
+  officialUrl?: string;
+  sourceName?: string;
+  sourceUrl?: string;
+  lastVerifiedAt?: string;
+  eligibilityVerdict?: string;
+}
+
+export interface CopilotGroundingSource {
+  title: string;
+  url: string;
+  sourceName: string;
+  lastVerifiedAt: string;
 }
 
 export interface CopilotRunResult {
@@ -101,6 +128,7 @@ export interface CopilotRunResult {
   providerLabel: string;
   isSimulated: boolean;
   followUpPrompts?: string[];
+  sources?: CopilotGroundingSource[];
   error?: string;
   httpStatus?: number;
 }
@@ -131,8 +159,7 @@ export function getCopilotConfigurationStatus(): {
   return {
     configured: false,
     provider: "demo",
-    label:
-      "Simulated Fallback Mode (Add GEMINI_API_KEY in .env.local to enable live Gemini AI)",
+    label: "Live AI assistant is currently unavailable.",
   };
 }
 
@@ -144,26 +171,37 @@ function buildSystemContext(
   catalogSummary?: CopilotCatalogItemSummary[]
 ): string {
   const parts: string[] = [
-    `You are NAYORA Opportunity Copilot — an intelligent, helpful, India-first student guidance assistant inside NAYORA ("Every Potential Deserves an Opportunity").`,
+    `You are NAYORA Opportunity Copilot — an intelligent, verified-first, India-first student guidance assistant inside NAYORA ("Every Potential Deserves an Opportunity").`,
     `NAYORA PLATFORM KNOWLEDGE (use accurate routes & facts only):
-- Purpose: NAYORA solves PS06 (Opportunity Access for Every Student) by unifying scattered scholarships, internships, fellowships, competitions, government schemes, mentorships, and skill development programs across India (supporting Class 11-12 school students, ITI/Polytechnic/Diploma learners, Undergraduates, Postgraduates, Doctoral scholars, Skill programs, and Recent Graduates across metros, Tier 2/3 towns, and rural areas).
-- Discovering Opportunities: Students browse /opportunities (Discover), /opportunities?category=scholarship (Scholarships), or /opportunities?category=internship (Internships), use keyword search and filters (category, education level, location mode remote/hybrid/onsite, state/region, urgency/deadline status open/closing_soon/rolling), inspect full opportunity details at /opportunities/[slug], and compare opportunities at /compare. Each listing marks whether it is a Verified Source or a Demonstration Record.
-- Eligibility Checking: NAYORA runs a transparent, deterministic rule-based engine at /eligibility ("My Eligibility") and on opportunity pages. It compares the student's profile (/profile) against each listing's structured rules (education level, normalized marks/GPA %, age, annual family income in INR, skills, state/city tier) and gives one of three verdicts: Eligible, Needs More Info (incomplete profile fields), or Not Eligible (with exact rule reasons). You NEVER override or invent deterministic verdicts.
-- Documents & Document Vault: Inside /profile ("My Profile"), students maintain a reusable Document Vault tracking document readiness (such as Academic Marksheets/Transcripts, Income Certificate, Bonafide Certificate, Domicile Certificate, Category Certificate, Bank Passbook/IFSC, Passport Photo, Resume/Portfolio). NAYORA does NOT request Aadhaar by default to protect student privacy. Common documents depend on the opportunity; always read the listing's Required Documents list when available instead of guessing.
-- Application Workflow & Tracker: Students save programs at /saved, start applications via /opportunities/[slug]/apply (either structured NAYORA application returning a NAYORA-APP reference or verified external portal checklist handoff), and manage progress in Application Tracker at /applications (tracking status across saved, preparing, ready_to_apply, submitted, in_review, shortlisted, selected, interview, accepted, rejected, withdrawn, task checklists, priorities, reminder notes, and upcoming deadlines).
-- Navigation: / (Home), /dashboard (Dashboard), /opportunities (Discover), /eligibility (My Eligibility), /saved (Saved), /applications (Application Tracker), /copilot (AI Copilot), /profile (My Profile & Document Vault), /preferences (Theme & Preferences), /how-it-works (How It Works), /about (About), /help (Help), /auth (Sign In).`,
-    `TRUTH & CONVERSATION GUIDELINES:
-1. NEVER alter or override the deterministic eligibility verdict below.
-2. NEVER invent official eligibility rules, financial amounts/stipends, deadlines, required documents, or external URLs. If a fact is not in the provided context, say so clearly and direct the student to the official listing or source on NAYORA.
-3. Match your tone to the question:
-   - For general conversational, navigation, or platform questions (e.g., "What is NAYORA?", "How can I find scholarships?", "How do I track applications?"), respond warmly, naturally, and concisely in plain student-friendly Markdown (clear short paragraphs or bullet steps and relevant NAYORA links like /opportunities or /applications).
-   - For opportunity-specific or eligibility questions, clearly distinguish **Opportunity Record Info** (noting Verified Source vs Demonstration Record), **Student Profile Info** (only facts actually provided), **Missing / Uncertain Info**, and **Actionable Next Steps**.
-4. Keep language encouraging, practical, and easy to understand for students across India.`,
+- Purpose: NAYORA solves PS06 (Opportunity Access for Every Student) by unifying scholarships, internships, fellowships, competitions, government schemes, mentorships, and skill development programs across India (School Class 10-12, ITI/Polytechnic/Diploma, UG, PG, Doctoral, Skill Programs, Recent Graduates).
+- Discovering & Reporting Opportunities: Browse /opportunities (Discover), /opportunities?category=scholarship (Scholarships), /opportunities?category=internship (Internships), inspect full details at /opportunities/[slug], compare at /compare. Each listing clearly separates Verified Official Sources from Demonstration Records.
+- Scheduled Ingestion & Admin Review (/admin): NAYORA monitors configured official sources and runs periodic lifecycle/source checks (Discover -> Verify Official URL -> Admin Review -> Publish -> Notify matching students). NAYORA does NOT claim to crawl the entire internet or bypass CAPTCHAs/login portals (such as NSP or AICTE authenticated sections); unverified discoveries cannot be published without review.
+- Eligibility Engine: Deterministic rule-based engine at /eligibility ("My Eligibility") compares the student's /profile against explicit rules and gives Eligible, Needs More Info, or Not Eligible. NEVER alter or override these deterministic verdicts.
+- Student Profile & Document Vault (/profile): Students upload and encrypt documents privately (Marksheets, Resume, Bonafide, Income, Caste/Category, Domicile, Certificates), review extracted draft details, and explicitly confirm before reusing. Aadhaar is NOT requested by default. Smart Document Matching classifies requirements into Available, Missing, Expired, and Needs Verification.
+- Autofill Application Wizard & Tracker (/opportunities/[slug]/apply & /applications): Autofills confirmed student details, lets students explicitly choose & consent to attach Vault documents, requires review before submission, supports NAYORA-hosted reference IDs or official external portal handoff (never bypassing CAPTCHAs/logins or saving external passwords), and updates Application Tracker only upon confirmed submission.
+- Navigation: / (Home), /dashboard (Dashboard), /opportunities (Discover), /eligibility (My Eligibility), /saved (Saved), /applications (Application Tracker), /copilot (AI Copilot), /profile (Profile & Vault), /preferences (Preferences), /admin (Admin & Source Management), /auth (Sign In).`,
+    `STRICT GROUNDING & MULTILINGUAL GUIDELINES:
+1. NEVER alter or override the deterministic eligibility verdict provided below.
+2. NEVER invent schemes, official eligibility rules, benefits/stipends, deadlines, required documents, or external URLs. If information is missing, outdated, unverified, or not in context, state clearly: "I cannot verify that from NAYORA's approved records" and tell the student what needs verification.
+3. NEVER claim an application is submitted unless the workspace record confirms status "submitted" and a verified submission date/reference.
+4. For opportunity-specific answers, ALWAYS cite:
+   - Opportunity Title and clickable NAYORA path [Title](/opportunities/slug)
+   - Verification label (Verified Official Source vs Demonstration Record vs Needs Verification)
+   - Official Source Name & Official URL (if present)
+   - Last verified date and deadline/status
+   - Separate clearly: **Verified / Opportunity Record Facts**, **Demo vs Uncertain Details**, **Student Profile & Vault Match**, and **Missing Info / Next Step**.
+5. Language adaptation: Respond naturally in the same language as the student's message (English, Hindi, or Hinglish — e.g. if the student writes "Mere liye kaun si scholarships open hain?", answer warmly in clear Hinglish/Hindi while keeping opportunity titles, URLs, and official terms accurate).${
+      studentSummary?.preferredLanguage === "hi"
+        ? " Note: Student preference is set to Hindi/bilingual explanations where helpful."
+        : ""
+    }`,
   ];
 
   if (profile) {
     parts.push(
-      `AUTHORIZED STUDENT PROFILE:\nName: ${profile.fullName}\nEducation: ${
+      `AUTHORIZED STUDENT PROFILE:\nName: ${profile.fullName}\nPhone: ${
+        profile.phone || "Not provided"
+      }\nEducation: ${
         profile.educationLevel
           ? EDUCATION_LEVEL_LABELS[profile.educationLevel]
           : "Unspecified"
@@ -191,30 +229,99 @@ function buildSystemContext(
   }
 
   if (studentSummary) {
-    parts.push(
-      `WORKSPACE SUMMARY:\nEligible opportunities: ${studentSummary.eligibleCount}\nNeeds more info: ${studentSummary.needsInfoCount}\nSaved count: ${studentSummary.savedCount}\nActive tracked applications: ${studentSummary.activeApplicationCount}${
-        studentSummary.nearestDeadline
-          ? `\nNearest deadline: ${studentSummary.nearestDeadline.title} (${studentSummary.nearestDeadline.deadline})`
-          : ""
-      }`
-    );
+    const extraLines: string[] = [
+      `Eligible opportunities: ${studentSummary.eligibleCount}`,
+      `Needs more info: ${studentSummary.needsInfoCount}`,
+      `Saved count: ${studentSummary.savedCount}`,
+      `Active tracked applications: ${studentSummary.activeApplicationCount}`,
+    ];
+    if (studentSummary.nearestDeadline) {
+      extraLines.push(
+        `Nearest deadline: ${studentSummary.nearestDeadline.title} (${studentSummary.nearestDeadline.deadline})`
+      );
+    }
+    if (
+      studentSummary.vaultDocumentsSummary &&
+      studentSummary.vaultDocumentsSummary.length > 0
+    ) {
+      extraLines.push(
+        `Student Document Vault items:\n${studentSummary.vaultDocumentsSummary
+          .map((d) => `  - ${d}`)
+          .join("\n")}`
+      );
+    } else {
+      extraLines.push("Student Document Vault items: None uploaded yet.");
+    }
+    if (
+      studentSummary.activeApplicationsSummary &&
+      studentSummary.activeApplicationsSummary.length > 0
+    ) {
+      extraLines.push(
+        `Student Applications:\n${studentSummary.activeApplicationsSummary
+          .map(
+            (a) =>
+              `  - ${a.title} | status=${a.status}${
+                a.referenceId ? ` | ref=${a.referenceId}` : ""
+              } | deadline=${a.deadline}`
+          )
+          .join("\n")}`
+      );
+    }
+    if (
+      studentSummary.missingDocsAcrossApps &&
+      studentSummary.missingDocsAcrossApps.length > 0
+    ) {
+      extraLines.push(
+        `Missing/Pending Documents Detected:\n${studentSummary.missingDocsAcrossApps
+          .map((m) => `  - ${m.title}: missing [${m.missingDocs.join(", ")}]`)
+          .join("\n")}`
+      );
+    }
+    if (
+      studentSummary.verifiedSourcesSummary &&
+      studentSummary.verifiedSourcesSummary.length > 0
+    ) {
+      extraLines.push(
+        `Configured Official Sources:\n${studentSummary.verifiedSourcesSummary
+          .map(
+            (s) =>
+              `  - ${s.name} (${s.accessMode}${
+                s.lastSyncedAt ? `, last checked ${s.lastSyncedAt}` : ""
+              })`
+          )
+          .join("\n")}`
+      );
+    }
+    parts.push(`WORKSPACE & DOCUMENT READINESS SUMMARY:\n${extraLines.join("\n")}`);
   }
 
   if (catalogSummary && catalogSummary.length > 0 && !opportunity) {
     const catalogLines = catalogSummary
       .map(
         (item) =>
-          `- ${item.title} [${item.category} | ${
+          `- [${item.title}](/opportunities/${item.slug}) | Category: ${item.category} | Status: ${
+            item.opportunityStatus || "open"
+          } | Verification: ${
             item.verificationStatus === "verified_source"
-              ? "Verified Source"
-              : "Demonstration Record"
-          }] by ${item.organization} | Benefit: ${item.benefit} | Deadline: ${
+              ? "Verified Official Source"
+              : item.verificationStatus === "demonstration_record"
+                ? "Demonstration Record"
+                : item.verificationStatus
+          }${
+            item.eligibilityVerdict
+              ? ` | Your Verdict: ${item.eligibilityVerdict.toUpperCase()}`
+              : ""
+          } | Provider: ${item.organization} | Benefit: ${item.benefit} | Deadline: ${
             item.deadline
-          } (${item.deadlineType}) | Link: /opportunities/${item.slug}`
+          } (${item.deadlineType}) | Source: ${
+            item.sourceName || item.organization
+          } (Verified ${item.lastVerifiedAt || "N/A"}) | Official Link: ${
+            item.officialUrl || "On listing"
+          }`
       )
       .join("\n");
     parts.push(
-      `CURRENT NAYORA OPPORTUNITY CATALOG (${catalogSummary.length} listings — only cite details shown here or ask the student to select an opportunity above for full rules/documents):\n${catalogLines}`
+      `CURRENT NAYORA OPPORTUNITY CATALOG (${catalogSummary.length} listings — only cite records listed below):\n${catalogLines}`
     );
   }
 
@@ -222,9 +329,11 @@ function buildSystemContext(
     parts.push(
       `OPPORTUNITY RECORD (${
         opportunity.verificationStatus === "verified_source"
-          ? "Verified Source"
-          : "Demonstration Record"
-      }):\nTitle: ${opportunity.title}\nOrganization: ${opportunity.organization}\nCategory: ${opportunity.category}\nPath on NAYORA: /opportunities/${opportunity.slug}\nWho Can Apply: ${opportunity.whoCanApply}\nEducation Required: ${opportunity.educationRequirementText}\nAcademic Criteria: ${opportunity.academicCriteriaText}\nAge Criteria: ${opportunity.ageCriteriaText}\nIncome Criteria: ${opportunity.incomeCriteriaText}\nLocation: ${opportunity.locationRestrictionsText}\nBenefit: ${opportunity.stipendOrAmountLabel}\nWindow: ${opportunity.applicationStartDate} to ${opportunity.deadline}\nRequired Documents: ${opportunity.requiredDocuments.join("; ")}\nApplication Process: ${opportunity.applicationProcess.join(" -> ")}\nSource: ${opportunity.sourceName} (Last verified: ${opportunity.lastVerifiedAt})`
+          ? "Verified Official Source"
+          : opportunity.verificationStatus === "demonstration_record"
+            ? "Demonstration Record"
+            : opportunity.verificationStatus
+      }):\nTitle: ${opportunity.title}\nOrganization: ${opportunity.organization}\nCategory: ${opportunity.category}\nPath on NAYORA: /opportunities/${opportunity.slug}\nOfficial Application URL: ${opportunity.officialUrl}\nSource URL: ${opportunity.sourceUrl || opportunity.officialUrl}\nLifecycle Status: ${opportunity.opportunityStatus || "open"}\nWho Can Apply: ${opportunity.whoCanApply}\nEducation Required: ${opportunity.educationRequirementText}\nAcademic Criteria: ${opportunity.academicCriteriaText}\nAge Criteria: ${opportunity.ageCriteriaText}\nIncome Criteria: ${opportunity.incomeCriteriaText}\nLocation: ${opportunity.locationRestrictionsText}\nBenefit: ${opportunity.stipendOrAmountLabel}\nWindow: ${opportunity.applicationStartDate} to ${opportunity.deadline}\nRequired Documents: ${opportunity.requiredDocuments.join("; ")}\nApplication Process: ${opportunity.applicationProcess.join(" -> ")}\nSource: ${opportunity.sourceName} (Last verified: ${opportunity.lastVerifiedAt})`
     );
   }
 
@@ -642,7 +751,7 @@ export async function runOpportunityCopilot(params: {
     evaluation,
     studentSummary,
     catalogSummary,
-    allowDemoFallback = true,
+    allowDemoFallback = false,
   } = params;
   const systemPrompt = buildSystemContext(
     profile,
@@ -693,22 +802,92 @@ export async function runOpportunityCopilot(params: {
 
     for (const model of candidateModels) {
       lastModelUsed = model;
-      try {
-        const response = await ai.models.generateContent({
+      const enableWebSearch = process.env.NAYORA_ENABLE_GOOGLE_SEARCH === "1";
+      const runAttempt = async (useSearchTool: boolean) =>
+        ai.models.generateContent({
           model,
           contents,
           config: {
             systemInstruction: systemPrompt,
             temperature: 0.35,
             maxOutputTokens: 1600,
-            abortSignal: AbortSignal.timeout(18000),
+            ...(useSearchTool ? { tools: [{ googleSearch: {} }] } : {}),
+            abortSignal: AbortSignal.timeout(14000),
           },
         });
+
+      try {
+        let response;
+        try {
+          response = await runAttempt(enableWebSearch);
+        } catch (firstErr) {
+          if (enableWebSearch && classifyGeminiError(firstErr).kind === "rate_limit") {
+            response = await runAttempt(false);
+          } else {
+            throw firstErr;
+          }
+        }
 
         const text = validateModelOutput(response.text);
         if (!text) {
           lastErrorClass = { kind: "other", status: 502 };
           continue;
+        }
+
+        const groundingSources: CopilotGroundingSource[] = [];
+        const seenUrls = new Set<string>();
+        if (opportunity) {
+          seenUrls.add(opportunity.officialUrl);
+          groundingSources.push({
+            title: opportunity.title,
+            url: opportunity.officialUrl,
+            sourceName: opportunity.sourceName,
+            lastVerifiedAt: opportunity.lastVerifiedAt,
+          });
+        } else if (catalogSummary && catalogSummary.length > 0) {
+          for (const item of catalogSummary) {
+            if (groundingSources.length >= 4) break;
+            if (
+              item.officialUrl &&
+              !seenUrls.has(item.officialUrl) &&
+              (text.toLowerCase().includes(item.title.toLowerCase().slice(0, 18)) ||
+                item.eligibilityVerdict === "eligible")
+            ) {
+              seenUrls.add(item.officialUrl);
+              groundingSources.push({
+                title: item.title,
+                url: `/opportunities/${item.slug}`,
+                sourceName: item.sourceName || item.organization,
+                lastVerifiedAt: item.lastVerifiedAt || new Date().toISOString().slice(0, 10),
+              });
+            }
+          }
+        }
+
+        const rawChunks = (
+          response as {
+            candidates?: Array<{
+              groundingMetadata?: {
+                groundingChunks?: Array<{
+                  web?: { uri?: string; title?: string };
+                }>;
+              };
+            }>;
+          }
+        ).candidates?.[0]?.groundingMetadata?.groundingChunks;
+        if (Array.isArray(rawChunks)) {
+          for (const chunk of rawChunks) {
+            const uri = chunk.web?.uri;
+            if (uri && /^https?:\/\//i.test(uri) && !seenUrls.has(uri)) {
+              seenUrls.add(uri);
+              groundingSources.push({
+                title: chunk.web?.title || uri,
+                url: uri,
+                sourceName: "Live Web Verification",
+                lastVerifiedAt: new Date().toISOString().slice(0, 10),
+              });
+            }
+          }
         }
 
         return {
@@ -717,6 +896,7 @@ export async function runOpportunityCopilot(params: {
           providerLabel: `Gemini (${model})`,
           isSimulated: false,
           followUpPrompts,
+          sources: groundingSources,
         };
       } catch (err) {
         const classified = classifyGeminiError(err);
@@ -732,22 +912,27 @@ export async function runOpportunityCopilot(params: {
               "Gemini API key appears invalid or unauthorized. Please check GEMINI_API_KEY in .env.local and restart the server.",
           };
         }
-        if (classified.kind === "timeout") {
-          return {
-            reply: "",
-            mode: "live_gemini",
-            providerLabel: `Gemini (${model})`,
-            isSimulated: false,
-            httpStatus: 504,
-            error:
-              "Live Gemini AI request timed out after 18 seconds. Please retry.",
-          };
-        }
-        if (classified.kind === "transient" || classified.kind === "rate_limit") {
+        if (
+          classified.kind === "timeout" ||
+          classified.kind === "transient" ||
+          classified.kind === "rate_limit"
+        ) {
           continue;
         }
         break;
       }
+    }
+
+    if (lastErrorClass?.kind === "timeout") {
+      return {
+        reply: "",
+        mode: "live_gemini",
+        providerLabel: `Gemini (${lastModelUsed})`,
+        isSimulated: false,
+        httpStatus: 504,
+        error:
+          "Live Gemini AI request timed out across candidate models. Please retry.",
+      };
     }
 
     if (lastErrorClass?.kind === "rate_limit") {
@@ -862,11 +1047,11 @@ export async function runOpportunityCopilot(params: {
     return {
       reply: "",
       mode: "demo_simulated",
-      providerLabel: "Gemini API Not Configured",
+      providerLabel: "AI Assistant Offline",
       isSimulated: false,
       httpStatus: 503,
       error:
-        "Live Gemini AI is not configured on the server. Add a valid GEMINI_API_KEY in .env.local and restart the server.",
+        "Live AI guidance is temporarily unavailable on the server. Please retry shortly.",
     };
   }
 

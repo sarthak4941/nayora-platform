@@ -10,6 +10,7 @@ import {
   getProfileByUserId,
   upsertProfile,
 } from "@/lib/repository";
+import { pushUserWorkspaceToTurso } from "@/lib/turso";
 import type {
   CityTier,
   EducationLevel,
@@ -59,6 +60,7 @@ export async function PUT(request: Request) {
     const body = (await request.json()) as Record<string, unknown>;
 
     const fullName = String(body.fullName ?? "").trim();
+    const phone = String(body.phone ?? "").trim().slice(0, 24);
     const educationLevel = String(body.educationLevel ?? "").trim();
     const institution = String(body.institution ?? "").trim();
     const fieldOfStudy = String(body.fieldOfStudy ?? "").trim();
@@ -233,6 +235,7 @@ export async function PUT(request: Request) {
 
     const profile = upsertProfile(user.id, {
       fullName,
+      phone,
       educationLevel: educationLevel as EducationLevel,
       institution,
       fieldOfStudy,
@@ -257,6 +260,8 @@ export async function PUT(request: Request) {
       remoteOnly: Boolean(body.remoteOnly),
       onboardingCompleted: true,
     });
+
+    await pushUserWorkspaceToTurso(user.id);
 
     const response = NextResponse.json({
       ok: true,

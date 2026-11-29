@@ -5,6 +5,7 @@ import {
   getApplicationForUser,
   updateApplicationForUser,
 } from "@/lib/repository";
+import { pushUserWorkspaceToTurso } from "@/lib/turso";
 import type { ApplicationPriority, ApplicationStatus } from "@/types";
 
 const VALID_STATUSES: ApplicationStatus[] = [
@@ -92,6 +93,11 @@ export async function PATCH(
     if (body.draftStatement !== undefined) {
       patch.draftStatement = String(body.draftStatement ?? "");
     }
+    if (body.referenceId !== undefined) {
+      patch.referenceId = body.referenceId
+        ? String(body.referenceId).trim().slice(0, 80)
+        : null;
+    }
 
     const updated = updateApplicationForUser(user.id, id, patch);
     if (!updated) {
@@ -101,6 +107,7 @@ export async function PATCH(
       );
     }
 
+    await pushUserWorkspaceToTurso(user.id);
     return NextResponse.json({ ok: true, application: updated });
   } catch {
     return NextResponse.json(

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   AlertCircle,
@@ -10,7 +10,6 @@ import {
   ClipboardCheck,
   Copy,
   FileEdit,
-  KeyRound,
   RefreshCw,
   RotateCcw,
   Send,
@@ -23,7 +22,7 @@ import type {
   Opportunity,
   StudentProfile,
 } from "@/types";
-import type { CopilotActionType } from "@/lib/copilot";
+import type { CopilotActionType, CopilotGroundingSource } from "@/lib/copilot";
 import { evaluateEligibility } from "@/lib/eligibility";
 import { CategoryBadge, EligibilityBadge } from "./StatusBadges";
 
@@ -39,10 +38,12 @@ interface ChatMessage {
     text: string;
   };
   followUpPrompts?: string[];
+  sources?: CopilotGroundingSource[];
 }
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
-  const tokenRegex = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\(\/[a-zA-Z0-9/?=&_#-]*\))/g;
+  const tokenRegex =
+    /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\((?:\/[a-zA-Z0-9/?=&_#-]*|https?:\/\/[^\s)]+)\)|(?<!\()\/opportunities\/[a-zA-Z0-9_-]+)/g;
   const parts = text.split(tokenRegex);
   return parts.map((part, idx) => {
     if (part.startsWith("**") && part.endsWith("**")) {
@@ -62,15 +63,44 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
         </code>
       );
     }
-    const linkMatch = part.match(/^\[([^\]]+)\]\((\/[a-zA-Z0-9/?=&_#-]*)\)$/);
-    if (linkMatch) {
+    const internalLinkMatch = part.match(
+      /^\[([^\]]+)\]\((\/[a-zA-Z0-9/?=&_#-]*)\)$/
+    );
+    if (internalLinkMatch) {
       return (
         <Link
           key={idx}
-          href={linkMatch[2]}
+          href={internalLinkMatch[2]}
           className="font-medium text-[var(--ny-accent-text)] underline underline-offset-2 hover:opacity-80"
         >
-          {linkMatch[1]}
+          {internalLinkMatch[1]}
+        </Link>
+      );
+    }
+    const externalLinkMatch = part.match(
+      /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/
+    );
+    if (externalLinkMatch) {
+      return (
+        <a
+          key={idx}
+          href={externalLinkMatch[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-medium text-[var(--ny-accent-text)] underline underline-offset-2 hover:opacity-80"
+        >
+          {externalLinkMatch[1]} ↗
+        </a>
+      );
+    }
+    if (/^\/opportunities\/[a-zA-Z0-9_-]+$/.test(part)) {
+      return (
+        <Link
+          key={idx}
+          href={part}
+          className="font-medium text-[var(--ny-accent-text)] underline underline-offset-2 hover:opacity-80"
+        >
+          {part}
         </Link>
       );
     }
@@ -90,7 +120,7 @@ function renderFormattedText(text: string): React.ReactNode {
           key={i}
           className="mt-1.5 font-display text-sm font-bold text-[var(--ny-accent-text)]"
         >
-          {headingText}
+          {renderInlineMarkdown(headingText)}
         </h4>
       );
     }
@@ -180,10 +210,10 @@ export function CopilotClient({
         mode: h.mode,
         providerLabel:
           h.mode === "live_gemini"
-            ? "Gemini API"
+            ? "Gemini AI"
             : h.mode === "live_openai"
-              ? "OpenAI API"
-              : "Simulated Fallback Mode",
+              ? "OpenAI"
+              : "NAYORA Copilot",
       });
     }
     return list;
@@ -192,7 +222,11 @@ export function CopilotClient({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [showSetupGuide, setShowSetupGuide] = useState(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [messages.length, sending]);
 
   const selectedOpp = useMemo(
     () => opportunities.find((o) => o.id === selectedOppId) ?? null,
@@ -207,18 +241,18 @@ export function CopilotClient({
   const suggestedPrompts = useMemo(() => {
     if (!selectedOpp) {
       return [
-        "What is NAYORA and how does it help students?",
-        "How do I improve my profile to unlock more matches?",
-        "How can first-year college, Diploma, or ITI students find opportunities?",
-        "What documents should I upload to my Document Vault?",
-        "Give me a summary of my current workspace & upcoming deadlines",
+        "Mere liye abhi kaun si scholarships open hain?",
+        "Mere profile ke according kaun si internships suitable hain?",
+        "Mere paas kaun se documents missing hain?",
+        "Meri next application ke liye kya prepare karna hai?",
+        "What is NAYORA and how does eligibility checking work?",
       ];
     }
     return [
-      `What is the deadline and stipend for ${selectedOpp.title}?`,
-      "Which documents must I prepare and is income proof needed?",
+      `What is the deadline, source link, and stipend for ${selectedOpp.title}?`,
+      "Which documents must I prepare and which are missing from my Vault?",
+      "Is scheme ki last date aur eligibility rules kya hain?",
       "What does Bonafide Certificate or Domicile Certificate mean here?",
-      "Am I missing any profile details to confirm full eligibility?",
     ];
   }, [selectedOpp]);
 
@@ -273,6 +307,7 @@ export function CopilotClient({
         mode?: ChatMessage["mode"];
         providerLabel?: string;
         followUpPrompts?: string[];
+        sources?: CopilotGroundingSource[];
       };
 
       if (!res.ok || data.error) {
@@ -283,7 +318,7 @@ export function CopilotClient({
             role: "assistant",
             content:
               data.error ||
-              "Live AI request could not be completed. Please verify your network or key and retry.",
+              "Live AI request could not be completed. Please retry.",
             isError: true,
             retryPayload: { actionType, text: customText },
           },
@@ -300,6 +335,7 @@ export function CopilotClient({
           mode: data.mode,
           providerLabel: data.providerLabel,
           followUpPrompts: data.followUpPrompts,
+          sources: data.sources,
         },
       ]);
     } catch {
@@ -455,12 +491,12 @@ export function CopilotClient({
           )}
         </div>
 
-        {/* Provider / Setup Guide Card */}
-        <div className="nayora-panel rounded-2xl p-5 text-xs space-y-3">
+        {/* Live AI Status Card (no internal env/key setup instructions exposed) */}
+        <div className="nayora-panel rounded-2xl p-5 text-xs space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ny-text)]">
               <ShieldCheck className="h-4 w-4 text-[var(--ny-accent-text)]" />
-              <span>AI Connection Status</span>
+              <span>AI Assistant Status</span>
             </span>
             <span
               className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
@@ -469,37 +505,10 @@ export function CopilotClient({
                   : "border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] text-[var(--ny-gold-text)]"
               }`}
             >
-              {configStatus.configured ? "Live Key Active" : "Simulated Demo"}
+              {configStatus.configured ? "Live Gemini Active" : "Unavailable"}
             </span>
           </div>
           <p className="text-[var(--ny-text-muted)]">{configStatus.label}</p>
-
-          {!configStatus.configured && (
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowSetupGuide((v) => !v)}
-                className="inline-flex items-center gap-1 font-semibold text-[var(--ny-accent-text)] hover:underline"
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                <span>
-                  {showSetupGuide
-                    ? "Hide live AI setup instructions"
-                    : "How to connect live Gemini or OpenAI"}
-                </span>
-              </button>
-              {showSetupGuide && (
-                <div className="mt-2.5 rounded-xl border border-[var(--ny-border)] bg-[var(--ny-surface-alt)] p-3 font-mono-code text-[11px] text-[var(--ny-text-secondary)]">
-                  <p>1. Copy `.env.example` to `.env.local`</p>
-                  <p className="mt-1">
-                    2. Set `GEMINI_API_KEY=...` (or `OPENAI_API_KEY=...`) on the
-                    server
-                  </p>
-                  <p className="mt-1">3. Restart `npm run dev` or `next start`</p>
-                </div>
-              )}
-            </div>
-          )}
         </div>
       </aside>
 
@@ -644,6 +653,37 @@ export function CopilotClient({
                         {renderFormattedText(m.content)}
                       </div>
 
+                      {m.sources && m.sources.length > 0 && (
+                        <div className="mt-3 space-y-1.5 border-t border-[var(--ny-border)] pt-2.5">
+                          <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ny-text-muted)]">
+                            Sources Referenced
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {m.sources.map((src) =>
+                              src.url.startsWith("/") ? (
+                                <Link
+                                  key={`${src.title}-${src.url}`}
+                                  href={src.url}
+                                  className="rounded-lg border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--ny-accent-text)] hover:underline"
+                                >
+                                  {src.title} ({src.sourceName})
+                                </Link>
+                              ) : (
+                                <a
+                                  key={`${src.title}-${src.url}`}
+                                  href={src.url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="rounded-lg border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--ny-gold-text)] hover:underline"
+                                >
+                                  {src.title} ({src.sourceName}) ↗
+                                </a>
+                              )
+                            )}
+                          </div>
+                        </div>
+                      )}
+
                       {m.followUpPrompts && m.followUpPrompts.length > 0 && (
                         <div className="mt-3 space-y-1.5 border-t border-[var(--ny-border)] pt-2.5">
                           <p className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ny-text-muted)]">
@@ -691,6 +731,7 @@ export function CopilotClient({
               </div>
             </div>
           )}
+          <div ref={chatEndRef} />
         </div>
 
         {/* Input Composer */}
@@ -702,12 +743,13 @@ export function CopilotClient({
             <input
               type="text"
               value={input}
+              maxLength={1200}
               onChange={(e) => setInput(e.target.value)}
               disabled={sending}
               placeholder={
                 selectedOpp
                   ? `Ask about ${selectedOpp.title} (deadline, documents, eligibility)...`
-                  : "Ask NAYORA Copilot anything (profile, scholarships, documents)..."
+                  : "Ask NAYORA Copilot anything (English or Hinglish)..."
               }
               aria-label="Ask AI Opportunity Copilot"
               className="nayora-input flex-1 rounded-xl px-4 py-2.5 text-sm"
@@ -721,6 +763,11 @@ export function CopilotClient({
               <span className="hidden sm:inline">Send</span>
             </button>
           </div>
+          {input.length > 900 && (
+            <p className="mt-1 text-right text-[11px] text-[var(--ny-text-muted)]">
+              {input.length}/1200 characters
+            </p>
+          )}
           {messages.length > 0 && (
             <div className="mt-2 flex items-center justify-between text-[11px] text-[var(--ny-text-muted)]">
               <span>

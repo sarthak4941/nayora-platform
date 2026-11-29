@@ -1,13 +1,22 @@
 import { NextResponse } from "next/server";
-import { getDbStorageInfo } from "@/lib/db";
+import { getDbStorageInfo, getManagedDatabaseConfig } from "@/lib/db";
 import { getAllOpportunities } from "@/lib/repository";
 import { getCopilotConfigurationStatus } from "@/lib/copilot";
+import { listIngestionLogs } from "@/lib/ingestion";
 import { isSessionSecretConfigured } from "@/lib/session-token";
+import { getObjectStorageStatus } from "@/lib/storage";
+import { pullCatalogFromTursoToLocalSqlite } from "@/lib/turso";
+
+export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
+    const tursoState = await pullCatalogFromTursoToLocalSqlite();
     const storage = getDbStorageInfo();
+    const managedConfig = getManagedDatabaseConfig();
+    const objectStorage = getObjectStorageStatus();
     const opportunities = getAllOpportunities();
+    const latestLogs = listIngestionLogs(5);
     const copilot = getCopilotConfigurationStatus();
     const hasSessionSecret = isSessionSecretConfigured();
 
@@ -15,10 +24,27 @@ export async function GET() {
       ok: true,
       opportunitiesCount: opportunities.length,
       copilot,
+      cron: {
+        path: "/api/cron/ingest",
+        schedule: "0 6 * * *",
+        scheduleDescription: "Daily at 06:00 UTC (11:30 AM IST)",
+        cronSecretConfigured: managedConfig.cronSecretConfigured,
+        lastExecutionAt: latestLogs[0]?.finishedAt ?? null,
+        lastExecutionTrigger: latestLogs[0]?.triggerType ?? null,
+        lastExecutionStatus: latestLogs[0]?.status ?? null,
+      },
       storage: {
-        mode: storage.mode,
+        mode:
+          managedConfig.tursoConfigured && tursoState.synced
+            ? "managed_turso_hybrid"
+            : storage.mode,
         isServerless: storage.isServerless,
-        persistentAcrossDeploys: storage.persistentAcrossDeploys,
+        persistentAcrossDeploys:
+          storage.persistentAcrossDeploys ||
+          (managedConfig.tursoConfigured && tursoState.synced),
+        tursoState,
+        objectStorage,
+        managedConfig,
       },
       environment: {
         nodeVersion: process.version,

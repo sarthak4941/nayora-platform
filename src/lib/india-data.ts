@@ -91,7 +91,7 @@ export function formatInr(amount: number): string {
 
 export function getOpportunityLifecycleStatus(
   opp: Pick<Opportunity, "deadline" | "deadlineType">,
-  referenceDateIso = "2026-11-29"
+  referenceDateIso = new Date().toISOString().slice(0, 10)
 ): OpportunityLifecycleStatus {
   if (opp.deadlineType === "rolling" || opp.deadline === "rolling") {
     return "rolling";

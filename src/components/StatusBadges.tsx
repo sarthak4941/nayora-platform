@@ -87,7 +87,8 @@ export function DeadlineBadge({
   }
 
   const target = new Date(deadline + "T00:00:00Z");
-  const now = new Date("2026-11-29T00:00:00Z");
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const now = new Date(todayIso + "T00:00:00Z");
   const diffDays = Math.ceil(
     (target.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)
   );

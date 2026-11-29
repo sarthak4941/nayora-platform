@@ -11,6 +11,10 @@ import {
   getDemoUserAccount,
   getProfileByUserId,
 } from "@/lib/repository";
+import {
+  pullUserWorkspaceFromTurso,
+  pushUserWorkspaceToTurso,
+} from "@/lib/turso";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -76,6 +80,7 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
+      await pullUserWorkspaceFromTurso({ email });
       const user = authenticateUser(email, password);
       if (!user) {
         return NextResponse.json(
@@ -125,7 +130,9 @@ export async function POST(request: Request) {
       }
 
       try {
+        await pullUserWorkspaceFromTurso({ email });
         const user = createUserAccount(email, password, displayName);
+        await pushUserWorkspaceToTurso(user.id);
         const response = NextResponse.json({ ok: true, user, profile: null });
         response.cookies.set(
           SESSION_COOKIE_NAME,

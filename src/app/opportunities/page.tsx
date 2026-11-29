@@ -10,6 +10,7 @@ import {
   listSearchHistory,
 } from "@/lib/repository";
 import { OpportunityDiscoveryClient } from "@/components/OpportunityDiscoveryClient";
+import { pullCatalogFromTursoToLocalSqlite } from "@/lib/turso";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +19,7 @@ export default async function OpportunitiesPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  await pullCatalogFromTursoToLocalSqlite();
   const params = await searchParams;
   const pick = (key: string, fallback: string) => {
     const val = params[key];

@@ -79,12 +79,15 @@ export interface UserAccount {
   email: string;
   displayName: string;
   isDemo: boolean;
+  role?: "student" | "admin";
   createdAt: string;
 }
 
 export interface StudentProfile {
   userId: string;
   fullName: string;
+  phone?: string;
+  profileConfirmedAt?: string | null;
   educationLevel: EducationLevel | "";
   institution: string;
   fieldOfStudy: string;
@@ -177,6 +180,15 @@ export interface Opportunity {
     | "verified_source"
     | "unverified"
     | "expired";
+  opportunityStatus?:
+    | "upcoming"
+    | "open"
+    | "closing_soon"
+    | "closed"
+    | "needs_verification";
+  sourceType?: "seed" | "rss_feed" | "api_feed" | "html_meta" | "admin_import";
+  sourceId?: string | null;
+  sourceUrl?: string;
   lastVerifiedAt: string;
   requiredDocuments: string[];
   terminologyGlossary: TerminologyItem[];
@@ -204,6 +216,7 @@ export interface Opportunity {
     helperText: string;
   }>;
   publishedAt?: string;
+  isPublished?: boolean;
 }
 
 export interface RuleEvaluation {
@@ -267,6 +280,19 @@ export interface ApplicantSnapshot {
   stateRegion: string;
 }
 
+export interface DocumentExtractedFields {
+  fullName?: string;
+  institution?: string;
+  scoreOrPercent?: string;
+  annualIncomeInr?: number | null;
+  stateRegion?: string;
+  certificateNumber?: string;
+  issueDate?: string;
+  expiryDate?: string;
+  extractionMethod: "pdf_text" | "gemini_vision" | "filename_metadata";
+  confidenceNote: string;
+}
+
 export interface ApplicationDocumentRecord {
   id: string;
   userId: string;
@@ -278,6 +304,127 @@ export interface ApplicationDocumentRecord {
   mimeType: string;
   sizeBytes: number;
   consentGiven: boolean;
+  verificationStatus?: "pending_confirmation" | "confirmed" | "rejected";
+  expiryDate?: string | null;
+  extractedFields?: DocumentExtractedFields | null;
+  confirmedFields?: DocumentExtractedFields | null;
+  confirmedAt?: string | null;
+  providerScope?: string;
+  storageProvider?: "local_encrypted" | "db_encrypted" | "vercel_blob_encrypted";
+  checksumSha256?: string;
+  signedUrl?: string;
+  createdAt: string;
+}
+
+export type DocumentMatchStatus =
+  | "available"
+  | "missing"
+  | "expired"
+  | "needs_verification";
+
+export interface DocumentMatchItem {
+  requirementId: string;
+  docTypeKey: string;
+  label: string;
+  mandatory: boolean;
+  helperText: string;
+  status: DocumentMatchStatus;
+  reason: string;
+  matchedDocument?: ApplicationDocumentRecord | null;
+  acceptedFormats: Array<"pdf" | "jpg" | "jpeg" | "png">;
+  maxSizeMb: number;
+}
+
+export interface DocumentMatchReport {
+  opportunityId: string;
+  availableCount: number;
+  missingCount: number;
+  expiredCount: number;
+  needsVerificationCount: number;
+  items: DocumentMatchItem[];
+}
+
+export interface OpportunitySourceRecord {
+  id: string;
+  name: string;
+  providerType: string;
+  baseUrl: string;
+  feedUrl: string;
+  accessMode: "rss" | "json_feed" | "html_meta" | "manual_review";
+  enabled: boolean;
+  syncIntervalHours: number;
+  lastSyncedAt: string | null;
+  lastStatus: string;
+  lastError: string;
+  createdAt: string;
+}
+
+export interface OpportunityCandidateRecord {
+  id: string;
+  sourceId: string | null;
+  externalKey: string;
+  title: string;
+  organization: string;
+  category: OpportunityCategory;
+  summary: string;
+  description: string;
+  whoCanApply: string;
+  eligibilitySummary: string;
+  benefits: string[];
+  stipendOrAmountLabel: string;
+  applicationStartDate: string;
+  deadline: string;
+  deadlineType: "fixed" | "rolling";
+  locationMode: LocationMode;
+  locationLabel: string;
+  officialUrl: string;
+  sourceUrl: string;
+  requiredDocuments: string[];
+  verificationStatus: "pending_review" | "source_verified" | "rejected" | "published";
+  sourceHttpStatus: number | null;
+  reviewerNotes: string;
+  publishedOpportunityId: string | null;
+  discoveredAt: string;
+  reviewedAt: string | null;
+  reviewedBy: string | null;
+}
+
+export interface OpportunityIngestionLogRecord {
+  id: string;
+  sourceId: string | null;
+  sourceName?: string;
+  triggerType: "cron" | "manual_admin" | "import";
+  startedAt: string;
+  finishedAt: string;
+  status: "success" | "partial" | "failed" | "skipped_manual_source";
+  discoveredCount: number;
+  newCandidatesCount: number;
+  updatedCount: number;
+  duplicateCount: number;
+  expiredCount: number;
+  errorMessage: string;
+}
+
+export interface OpportunityReportRecord {
+  id: string;
+  opportunityId: string;
+  opportunityTitle?: string;
+  userId: string | null;
+  reason: string;
+  details: string;
+  status: "open" | "resolved" | "dismissed";
+  resolutionNotes: string;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface NotificationDeliveryRecord {
+  id: string;
+  userId: string;
+  notificationId: string;
+  channel: "in_app" | "email";
+  status: "delivered" | "skipped_no_provider" | "failed";
+  detail: string;
   createdAt: string;
 }
 
@@ -338,7 +485,13 @@ export interface UserPreferences {
 
 export interface InAppNotification {
   id: string;
-  type: "deadline_soon" | "missing_profile" | "application_update";
+  type:
+    | "new_opportunity"
+    | "deadline_soon"
+    | "missing_profile"
+    | "missing_document"
+    | "expiring_document"
+    | "application_update";
   title: string;
   message: string;
   href: string;

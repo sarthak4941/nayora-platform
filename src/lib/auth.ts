@@ -1,18 +1,32 @@
 import { cookies } from "next/headers";
 import { getDb } from "./db.ts";
 import { signSessionToken, verifySessionToken } from "./session-token.ts";
+import { pullUserWorkspaceFromTurso } from "./turso.ts";
 import type { UserAccount } from "../types/index.ts";
 
 export { signSessionToken, verifySessionToken };
 
 export const SESSION_COOKIE_NAME = "nayora_session";
 
+function isEmailInAdminAllowlist(email: string): boolean {
+  const raw = process.env.NAYORA_ADMIN_EMAILS?.trim();
+  if (!raw) return false;
+  const list = raw
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return list.includes(email.trim().toLowerCase());
+}
+
 export function mapUserRow(row: Record<string, unknown>): UserAccount {
+  const email = String(row.email);
+  const dbRole = row.role === "admin" ? "admin" : "student";
   return {
     id: String(row.id),
-    email: String(row.email),
+    email,
     displayName: String(row.display_name),
     isDemo: Number(row.is_demo) === 1,
+    role: dbRole === "admin" || isEmailInAdminAllowlist(email) ? "admin" : "student",
     createdAt: String(row.created_at),
   };
 }
@@ -24,13 +38,29 @@ export async function getSessionUser(): Promise<UserAccount | null> {
   if (!userId) return null;
 
   const db = getDb();
-  const row = db
+  let row = db
     .prepare(
-      `SELECT id, email, display_name, is_demo, created_at FROM users WHERE id = ?`
+      `SELECT id, email, display_name, is_demo, role, created_at FROM users WHERE id = ?`
     )
     .get(userId);
+  if (!row) {
+    const pulled = await pullUserWorkspaceFromTurso({ userId });
+    if (pulled.found) {
+      row = db
+        .prepare(
+          `SELECT id, email, display_name, is_demo, role, created_at FROM users WHERE id = ?`
+        )
+        .get(userId);
+    }
+  }
   if (!row) return null;
   return mapUserRow(row);
+}
+
+export async function requireAdminUser(): Promise<UserAccount | null> {
+  const user = await getSessionUser();
+  if (!user || user.role !== "admin") return null;
+  return user;
 }
 
 /**

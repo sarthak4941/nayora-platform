@@ -6,6 +6,7 @@ import {
   getProfileByUserId,
   listApplications,
 } from "@/lib/repository";
+import { pushUserWorkspaceToTurso } from "@/lib/turso";
 import type { ApplicationPriority } from "@/types";
 
 export async function GET() {
@@ -59,6 +60,8 @@ export async function POST(request: Request) {
       opportunityId,
       priority
     );
+
+    await pushUserWorkspaceToTurso(user.id);
 
     return NextResponse.json({ ok: true, application });
   } catch (err) {

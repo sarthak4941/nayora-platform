@@ -8,9 +8,11 @@ import {
   ArrowRight,
   Calendar,
   Check,
+  CheckCircle2,
   ChevronDown,
   ClipboardCheck,
   Clock,
+  ExternalLink,
   FileText,
   History,
   Loader2,
@@ -41,6 +43,8 @@ const STATUS_OPTIONS: Array<{ value: ApplicationStatus; label: string }> = [
   { value: "submitted", label: "Applied / Submitted" },
   { value: "in_review", label: "Under Review" },
   { value: "shortlisted", label: "Shortlisted" },
+  { value: "interview", label: "Interview" },
+  { value: "accepted", label: "Accepted" },
   { value: "selected", label: "Selected" },
   { value: "rejected", label: "Rejected" },
   { value: "withdrawn", label: "Withdrawn" },
@@ -93,6 +97,21 @@ export function ApplicationTrackerClient({
   const [notesDraft, setNotesDraft] = useState<Record<string, string>>(() =>
     Object.fromEntries(initialApplications.map((a) => [a.id, a.personalNotes]))
   );
+  const [externalRefDraft, setExternalRefDraft] = useState<
+    Record<string, string>
+  >(() =>
+    Object.fromEntries(
+      initialApplications.map((a) => [a.id, a.referenceId ?? ""])
+    )
+  );
+  const [taskConsentByApp, setTaskConsentByApp] = useState<
+    Record<string, boolean>
+  >(() =>
+    Object.fromEntries(
+      initialApplications.map((a) => [a.id, (a.documents?.length ?? 0) > 0])
+    )
+  );
+  const [trackerError, setTrackerError] = useState<string>("");
   const [savingAppId, setSavingAppId] = useState<string | null>(null);
   const [savedAppNotice, setSavedAppNotice] = useState<string | null>(null);
   const [expandedTimelineId, setExpandedTimelineId] = useState<string | null>(
@@ -106,17 +125,8 @@ export function ApplicationTrackerClient({
   const visibleApps = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = applications.filter((app) => {
-      if (filterStatus !== "all") {
-        // Group legacy 'interview'/'accepted' under shortlisted/selected cleanly if needed
-        if (filterStatus === "shortlisted") {
-          if (app.status !== "shortlisted" && app.status !== "interview")
-            return false;
-        } else if (filterStatus === "selected") {
-          if (app.status !== "selected" && app.status !== "accepted")
-            return false;
-        } else if (app.status !== filterStatus) {
-          return false;
-        }
+      if (filterStatus !== "all" && app.status !== filterStatus) {
+        return false;
       }
       if (q) {
         const hay =
@@ -184,10 +194,13 @@ export function ApplicationTrackerClient({
       priority: ApplicationPriority;
       targetSubmissionDate: string | null;
       personalNotes: string;
+      outcomeNotes: string;
+      referenceId: string | null;
     }>
   ) => {
     setSavingAppId(appId);
     setSavedAppNotice(null);
+    setTrackerError("");
     try {
       const res = await fetch(`/api/applications/${encodeURIComponent(appId)}`, {
         method: "PATCH",
@@ -201,8 +214,49 @@ export function ApplicationTrackerClient({
             prev.map((a) => (a.id === appId ? data.application! : a))
           );
           setSavedAppNotice(appId);
+          window.dispatchEvent(new Event("nayora:activity-updated"));
+          router.refresh();
         }
       }
+    } finally {
+      setSavingAppId(null);
+    }
+  };
+
+  const handleConfirmExternalSubmission = async (appId: string) => {
+    setSavingAppId(appId);
+    setTrackerError("");
+    setSavedAppNotice(null);
+    try {
+      const refVal = (externalRefDraft[appId] ?? "").trim() || null;
+      const res = await fetch(
+        `/api/applications/${encodeURIComponent(appId)}/submit`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "same-origin",
+          body: JSON.stringify({
+            action: "confirm_external_submission",
+            referenceId: refVal,
+            notes: "Confirmed submission on external portal from Application Tracker.",
+          }),
+        }
+      );
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        application?: ApplicationRecord;
+      };
+      if (!res.ok || !data.application) {
+        setTrackerError(data.error || "Could not confirm external submission.");
+        return;
+      }
+      setApplications((prev) =>
+        prev.map((a) => (a.id === appId ? data.application! : a))
+      );
+      setSavedAppNotice(appId);
+      window.dispatchEvent(new Event("nayora:activity-updated"));
+      router.refresh();
     } finally {
       setSavingAppId(null);
     }
@@ -243,6 +297,13 @@ export function ApplicationTrackerClient({
     taskTitle: string,
     file: File
   ) => {
+    setTrackerError("");
+    if (!taskConsentByApp[app.id]) {
+      setTrackerError(
+        `Please tick the privacy consent box inside "${app.opportunity.title}" checklist before attaching documents.`
+      );
+      return;
+    }
     setUploadingTaskId(taskId);
     try {
       const fd = new FormData();
@@ -283,8 +344,12 @@ export function ApplicationTrackerClient({
                 : a
             )
           );
+          window.dispatchEvent(new Event("nayora:activity-updated"));
           router.refresh();
         }
+      } else {
+        const d = (await res.json().catch(() => ({}))) as { error?: string };
+        setTrackerError(d.error || "Failed to upload checklist attachment.");
       }
     } finally {
       setUploadingTaskId(null);
@@ -377,6 +442,12 @@ export function ApplicationTrackerClient({
   return (
     <div className="mt-8 space-y-6">
       {/* Control Bar */}
+      {trackerError && (
+        <div className="flex items-start gap-2 rounded-2xl border border-[var(--ny-danger-border)] bg-[var(--ny-danger-soft)] p-3.5 text-xs text-[var(--ny-danger-text)]">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{trackerError}</span>
+        </div>
+      )}
       <div className="nayora-panel rounded-2xl p-5 space-y-4">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-1 flex-wrap items-center gap-2">
@@ -668,7 +739,7 @@ export function ApplicationTrackerClient({
 
                 {/* Checklist & Direct File Attachment per Task */}
                 <div className="mt-5 rounded-xl border border-[var(--ny-border)] bg-[var(--ny-surface-alt)] p-4">
-                  <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-[var(--ny-text-secondary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--ny-text-secondary)]">
                     <span>Checklist & Linked Document Uploads</span>
                     {app.submittedAt && (
                       <span className="font-mono-code text-[11px] text-[var(--ny-accent-text)]">
@@ -676,6 +747,24 @@ export function ApplicationTrackerClient({
                       </span>
                     )}
                   </div>
+
+                  <label className="mt-2.5 flex items-center gap-2 text-[11px] text-[var(--ny-text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(taskConsentByApp[app.id])}
+                      onChange={(e) =>
+                        setTaskConsentByApp((prev) => ({
+                          ...prev,
+                          [app.id]: e.target.checked,
+                        }))
+                      }
+                      className="h-3.5 w-3.5 rounded accent-[var(--ny-accent)]"
+                    />
+                    <span>
+                      I confirm checklist files belong to me and consent to
+                      private encrypted Document Vault storage.
+                    </span>
+                  </label>
 
                   <div className="mt-3 space-y-2">
                     {app.tasks.map((task) => {
@@ -716,9 +805,12 @@ export function ApplicationTrackerClient({
                           <div className="flex items-center gap-2 shrink-0">
                             {linkedDoc ? (
                               <a
-                                href={`/api/documents/${encodeURIComponent(
-                                  linkedDoc.id
-                                )}`}
+                                href={
+                                  linkedDoc.signedUrl ||
+                                  `/api/documents/${encodeURIComponent(
+                                    linkedDoc.id
+                                  )}`
+                                }
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--ny-accent-border)] bg-[var(--ny-accent-soft)] px-2 py-0.5 text-[11px] text-[var(--ny-accent-text)] hover:underline"
@@ -799,6 +891,45 @@ export function ApplicationTrackerClient({
                     </button>
                   </div>
                 </div>
+
+                {/* External Official Portal Confirmation Bar */}
+                {app.opportunity.applicationType === "external_portal" &&
+                  (app.status === "ready_to_apply" ||
+                    app.status === "preparing" ||
+                    app.status === "saved") && (
+                    <div className="mt-4 flex flex-wrap items-center gap-2.5 rounded-xl border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)]/50 p-3.5 text-xs">
+                      <a
+                        href={app.opportunity.officialUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="nayora-btn-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>Official Portal</span>
+                      </a>
+                      <input
+                        type="text"
+                        value={externalRefDraft[app.id] ?? ""}
+                        onChange={(e) =>
+                          setExternalRefDraft((prev) => ({
+                            ...prev,
+                            [app.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="Optional official ack / reference ID..."
+                        className="nayora-input min-w-[200px] flex-1 rounded-lg px-2.5 py-1.5 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmExternalSubmission(app.id)}
+                        disabled={savingAppId === app.id}
+                        className="nayora-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] disabled:opacity-60"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <span>Confirm Portal Submission</span>
+                      </button>
+                    </div>
+                  )}
 
                 {/* Personal Notes + Expandable Timeline */}
                 <div className="mt-4 grid gap-4 md:grid-cols-12">
