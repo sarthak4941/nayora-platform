@@ -406,6 +406,25 @@ async function ensureTursoTables(): Promise<void> {
         created_at TEXT NOT NULL
       )`,
     },
+    {
+      sql: `CREATE TABLE IF NOT EXISTS auth_otp_challenges (
+        id TEXT PRIMARY KEY,
+        channel TEXT NOT NULL,
+        intent TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        code_hash TEXT NOT NULL,
+        salt TEXT NOT NULL,
+        pending_display_name TEXT NOT NULL DEFAULT '',
+        pending_email TEXT NOT NULL DEFAULT '',
+        provider_sid TEXT NOT NULL DEFAULT '',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        max_attempts INTEGER NOT NULL DEFAULT 5,
+        expires_at TEXT NOT NULL,
+        resend_available_at TEXT NOT NULL,
+        consumed_at TEXT,
+        created_at TEXT NOT NULL
+      )`,
+    },
   ]);
 
   for (const alterSql of [
@@ -1202,5 +1221,94 @@ export async function deleteDocumentFromTurso(
     ]);
   } catch {
     // Non-fatal cleanup
+  }
+}
+
+export async function pushOtpChallengeToTurso(challengeId: string): Promise<void> {
+  if (!isTursoConfigured() || !challengeId) return;
+  try {
+    await ensureTursoTables();
+    const db = getDb();
+    const row = db
+      .prepare(`SELECT * FROM auth_otp_challenges WHERE id = ?`)
+      .get(challengeId) as Record<string, SqlArg> | undefined;
+    if (!row) return;
+    await executeTursoPipeline([
+      {
+        sql: `INSERT INTO auth_otp_challenges (
+          id, channel, intent, destination, code_hash, salt,
+          pending_display_name, pending_email, provider_sid, attempts,
+          max_attempts, expires_at, resend_available_at, consumed_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          attempts = excluded.attempts,
+          consumed_at = excluded.consumed_at`,
+        args: [
+          row.id,
+          row.channel,
+          row.intent,
+          row.destination,
+          row.code_hash,
+          row.salt,
+          row.pending_display_name ?? "",
+          row.pending_email ?? "",
+          row.provider_sid ?? "",
+          row.attempts ?? 0,
+          row.max_attempts ?? 5,
+          row.expires_at,
+          row.resend_available_at,
+          row.consumed_at ?? null,
+          row.created_at,
+        ],
+      },
+    ]);
+  } catch {
+    // Non-fatal fallback to local sqlite
+  }
+}
+
+export async function pullOtpChallengeFromTurso(challengeId: string): Promise<void> {
+  if (!isTursoConfigured() || !challengeId) return;
+  try {
+    await ensureTursoTables();
+    const res = await executeTursoPipeline([
+      {
+        sql: `SELECT * FROM auth_otp_challenges WHERE id = ? LIMIT 1`,
+        args: [challengeId],
+      },
+    ]);
+    const cols = res[0]?.cols;
+    const rows = res[0]?.rows;
+    if (!cols || !rows || rows.length === 0) return;
+    const c = parseTursoRow(cols, rows[0]);
+    const db = getDb();
+    db.prepare(
+      `INSERT INTO auth_otp_challenges (
+        id, channel, intent, destination, code_hash, salt,
+        pending_display_name, pending_email, provider_sid, attempts,
+        max_attempts, expires_at, resend_available_at, consumed_at, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        attempts = MAX(auth_otp_challenges.attempts, excluded.attempts),
+        consumed_at = COALESCE(auth_otp_challenges.consumed_at, excluded.consumed_at)`
+    ).run(
+      c.id,
+      c.channel,
+      c.intent,
+      c.destination,
+      c.code_hash,
+      c.salt,
+      c.pending_display_name ?? "",
+      c.pending_email ?? "",
+      c.provider_sid ?? "",
+      c.attempts ?? 0,
+      c.max_attempts ?? 5,
+      c.expires_at,
+      c.resend_available_at,
+      c.consumed_at ?? null,
+      c.created_at
+    );
+  } catch {
+    // Non-fatal
   }
 }

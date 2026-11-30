@@ -9,7 +9,12 @@ import {
   markUserOtpVerified,
 } from "./repository.ts";
 import { DEMO_ACCOUNT_CREDENTIALS } from "./seed-data.ts";
-import { pullUserWorkspaceFromTurso, pushUserWorkspaceToTurso } from "./turso.ts";
+import {
+  pullOtpChallengeFromTurso,
+  pullUserWorkspaceFromTurso,
+  pushOtpChallengeToTurso,
+  pushUserWorkspaceToTurso,
+} from "./turso.ts";
 
 export type OtpChannel = "email" | "sms";
 export type OtpIntent = "login" | "register";
@@ -122,12 +127,26 @@ export function validateMobileNumber(
   return { ok: true, normalized: stripped };
 }
 
+export function getConfiguredEmailSender(): {
+  fromEmail: string;
+  hasCustomSender: boolean;
+} {
+  const custom =
+    process.env.NAYORA_EMAIL_FROM?.trim() || process.env.EMAIL_FROM?.trim() || "";
+  return {
+    fromEmail: custom || "NAYORA Verification <onboarding@resend.dev>",
+    hasCustomSender: Boolean(custom),
+  };
+}
+
 export function getOtpProviderStatus(): {
   emailConfigured: boolean;
+  emailSenderConfigured: boolean;
   smsConfigured: boolean;
   smsMode: "twilio_verify" | "twilio_sms" | "unconfigured";
 } {
   const emailConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
+  const { hasCustomSender } = getConfiguredEmailSender();
   const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
   const token = process.env.TWILIO_AUTH_TOKEN?.trim();
   const verifySid = process.env.TWILIO_VERIFY_SERVICE_SID?.trim();
@@ -141,6 +160,7 @@ export function getOtpProviderStatus(): {
 
   return {
     emailConfigured,
+    emailSenderConfigured: hasCustomSender,
     smsConfigured: smsMode !== "unconfigured",
     smsMode,
   };
@@ -189,19 +209,23 @@ async function dispatchEmailViaResend(params: {
   toEmail: string;
   otpCode: string;
   intent: OtpIntent;
-}): Promise<{ ok: boolean; error?: string }> {
+}): Promise<{ ok: boolean; httpStatus?: number; error?: string }> {
   const apiKey = process.env.RESEND_API_KEY?.trim();
-  const fromEmail =
-    process.env.NAYORA_EMAIL_FROM?.trim() ||
-    "NAYORA Verification <onboarding@resend.dev>";
+  const { fromEmail, hasCustomSender } = getConfiguredEmailSender();
 
   if (!apiKey) {
-    return { ok: false, error: "RESEND_API_KEY is not configured." };
+    return {
+      ok: false,
+      httpStatus: 503,
+      error: "Email verification is temporarily unavailable because email delivery is not configured yet on the server.",
+    };
   }
 
   const actionText =
-    params.intent === "register" ? "complete your NAYORA registration" : "sign in to NAYORA";
-  const subject = `Your NAYORA verification code: ${params.otpCode}`;
+    params.intent === "register"
+      ? "complete your NAYORA student account registration"
+      : "sign in to your NAYORA workspace";
+  const subject = `Your NAYORA verification code`;
   const textBody = [
     "Welcome to NAYORA — Your next opportunity starts here.",
     "",
@@ -210,29 +234,108 @@ async function dispatchEmailViaResend(params: {
     `    ${params.otpCode}`,
     "",
     "This code expires in 10 minutes and can only be used once.",
-    "If you did not request this code, you can safely ignore this email.",
+    "Never share this code with anyone. If you did not request it, please ignore this email.",
   ].join("\n");
 
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from: fromEmail,
-      to: [params.toEmail],
-      subject,
-      text: textBody,
-    }),
-    signal: AbortSignal.timeout(10000),
-  });
+  const htmlBody = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; background: #fbf8ef; border: 1px solid #e7dec8; border-radius: 14px; color: #1f2937;">
+      <p style="margin: 0 0 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #0f766e;">NAYORA Verification</p>
+      <h1 style="margin: 0 0 6px; font-size: 20px; color: #111827;">Welcome to NAYORA</h1>
+      <p style="margin: 0 0 18px; font-size: 14px; color: #4b5563;">Your next opportunity starts here.</p>
+      <p style="margin: 0 0 12px; font-size: 14px; line-height: 1.5;">Enter this 6-digit verification code to ${actionText}:</p>
+      <div style="margin: 0 0 18px; padding: 14px 18px; background: #ffffff; border: 1px solid #d1fae5; border-radius: 10px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 28px; font-weight: 700; letter-spacing: 0.25em; text-align: center; color: #065f46;">
+        ${params.otpCode}
+      </div>
+      <p style="margin: 0; font-size: 12px; color: #6b7280; line-height: 1.5;">
+        This one-time code expires in 10 minutes and cannot be reused. Never share your OTP with anyone.
+      </p>
+    </div>
+  `.trim();
 
-  if (!res.ok) {
-    console.error(`[NAYORA Auth] resend_email_failed status=${res.status}`);
+  let res: Response;
+  try {
+    res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [params.toEmail],
+        subject,
+        text: textBody,
+        html: htmlBody,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === "TimeoutError";
+    console.error(
+      `[NAYORA Auth] resend_network_error timeout=${isTimeout}`
+    );
     return {
       ok: false,
-      error: "Unable to send verification email right now. Please check email settings or try again.",
+      httpStatus: isTimeout ? 504 : 502,
+      error: isTimeout
+        ? "Email verification request timed out. Please try again."
+        : "Unable to reach the email delivery service right now. Please try again.",
+    };
+  }
+
+  if (!res.ok) {
+    let providerErrName = "unknown";
+    let providerErrMsg = "";
+    try {
+      const parsed = (await res.json()) as { name?: string; message?: string };
+      providerErrName = parsed.name || providerErrName;
+      providerErrMsg = parsed.message || "";
+    } catch {
+      // ignore non-JSON body
+    }
+
+    const senderNeedsDomain =
+      res.status === 403 &&
+      /domain|verify|testing emails/i.test(providerErrMsg);
+
+    console.error(
+      `[NAYORA Auth] resend_email_failed status=${res.status} name=${providerErrName} hasCustomSender=${hasCustomSender} senderDomainRequired=${senderNeedsDomain}`
+    );
+
+    if (res.status === 429) {
+      return {
+        ok: false,
+        httpStatus: 429,
+        error: "Email verification rate limit reached temporarily. Please wait a minute and try again.",
+      };
+    }
+    if (senderNeedsDomain) {
+      return {
+        ok: false,
+        httpStatus: 502,
+        error:
+          "Email delivery requires a verified custom sender domain configured on the server before sending to external addresses.",
+      };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        httpStatus: 502,
+        error:
+          "Email verification service credentials rejected the request. Please notify the administrator.",
+      };
+    }
+    if (res.status === 422 || res.status === 400) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        error: "Please check that your email address can receive emails and try again.",
+      };
+    }
+    return {
+      ok: false,
+      httpStatus: 502,
+      error: "Unable to send verification email right now. Please try again shortly.",
     };
   }
   return { ok: true };
@@ -448,7 +551,7 @@ export async function requestEmailOtp(params: {
   if (!delivery.ok) {
     return {
       ok: false,
-      httpStatus: 502,
+      httpStatus: delivery.httpStatus ?? 502,
       error: delivery.error || "Failed to send verification email.",
     };
   }
@@ -476,6 +579,8 @@ export async function requestEmailOtp(params: {
     resendIso,
     nowIso
   );
+
+  await pushOtpChallengeToTurso(challengeId);
 
   console.info(
     `[NAYORA Auth] email_otp_dispatched intent=${params.intent} challenge=${challengeId}`
@@ -655,6 +760,8 @@ export async function requestSmsOtp(params: {
     nowIso
   );
 
+  await pushOtpChallengeToTurso(challengeId);
+
   console.info(
     `[NAYORA Auth] sms_otp_dispatched intent=${params.intent} mode=${
       delivery.providerMode || status.smsMode
@@ -708,7 +815,7 @@ export async function verifyOtpChallenge(params: {
   }
 
   const db = getDb();
-  const row = db
+  let row = db
     .prepare(
       `SELECT * FROM auth_otp_challenges
        WHERE id = ? AND channel = ? AND destination = ?`
@@ -716,6 +823,18 @@ export async function verifyOtpChallenge(params: {
     .get(params.challengeId.trim(), params.channel, normalizedDest) as
     | Record<string, unknown>
     | undefined;
+
+  if (!row) {
+    await pullOtpChallengeFromTurso(params.challengeId.trim());
+    row = db
+      .prepare(
+        `SELECT * FROM auth_otp_challenges
+         WHERE id = ? AND channel = ? AND destination = ?`
+      )
+      .get(params.challengeId.trim(), params.channel, normalizedDest) as
+      | Record<string, unknown>
+      | undefined;
+  }
 
   if (!row) {
     return {
@@ -776,6 +895,7 @@ export async function verifyOtpChallenge(params: {
       nextAttempts,
       String(row.id)
     );
+    await pushOtpChallengeToTurso(String(row.id));
     const remaining = Math.max(0, maxAttempts - nextAttempts);
     console.warn(
       `[NAYORA Auth] otp_verify_failed channel=${params.channel} remaining_attempts=${remaining}`
@@ -808,6 +928,7 @@ export async function verifyOtpChallenge(params: {
       error: "This verification code was already used. Request a new code.",
     };
   }
+  await pushOtpChallengeToTurso(String(row.id));
 
   const intent = String(row.intent) as OtpIntent;
   let user: UserAccount | null = null;

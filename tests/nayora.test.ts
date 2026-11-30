@@ -91,6 +91,7 @@ import {
 import { decryptPrivateBuffer, encryptPrivateBuffer } from "../src/lib/storage.ts";
 import {
   clearOtpRateLimitsForTests,
+  getOtpProviderStatus,
   requestEmailOtp,
   requestSmsOtp,
   validateEmailAddress,
@@ -1052,6 +1053,35 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
       });
       assert.equal(dupSms.ok, false);
       assert.equal(dupSms.httpStatus, 409);
+
+      // Resend error handling (403 unverified domain & EMAIL_FROM support)
+      const savedEmailFrom = process.env.EMAIL_FROM;
+      process.env.EMAIL_FROM = "NAYORA <no-reply@nayora.example>";
+      try {
+        assert.equal(getOtpProviderStatus().emailSenderConfigured, true);
+        globalThis.fetch = (async () =>
+          new Response(
+            JSON.stringify({
+              name: "validation_error",
+              message: "You can only send testing emails to your own email address.",
+            }),
+            { status: 403 }
+          )) as typeof fetch;
+
+        const domainBlocked = await requestEmailOtp({
+          email: "external.student@college.edu",
+          intent: "register",
+          displayName: "External Student",
+          clientIp: "10.0.0.4",
+        });
+        assert.equal(domainBlocked.ok, false);
+        assert.equal(domainBlocked.httpStatus, 502);
+        assert.match(domainBlocked.error || "", /verified custom sender domain/i);
+        assert.doesNotMatch(domainBlocked.error || "", /re_test_key/i);
+      } finally {
+        if (savedEmailFrom === undefined) delete process.env.EMAIL_FROM;
+        else process.env.EMAIL_FROM = savedEmailFrom;
+      }
 
       // Stream backend without key emits clean branded error without technical leak
       const savedGem = process.env.GEMINI_API_KEY;

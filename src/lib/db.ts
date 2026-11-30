@@ -1087,6 +1087,7 @@ export function getManagedDatabaseConfig(): {
   adminAccessKeyConfigured: boolean;
   cronSecretConfigured: boolean;
   emailProviderConfigured: boolean;
+  emailSenderConfigured: boolean;
   smsProviderConfigured: boolean;
 } {
   return {
@@ -1099,6 +1100,9 @@ export function getManagedDatabaseConfig(): {
     adminAccessKeyConfigured: Boolean(process.env.ADMIN_ACCESS_KEY?.trim()),
     cronSecretConfigured: Boolean(process.env.CRON_SECRET?.trim()),
     emailProviderConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+    emailSenderConfigured: Boolean(
+      process.env.NAYORA_EMAIL_FROM?.trim() || process.env.EMAIL_FROM?.trim()
+    ),
     smsProviderConfigured: Boolean(
       process.env.TWILIO_ACCOUNT_SID?.trim() &&
         process.env.TWILIO_AUTH_TOKEN?.trim() &&

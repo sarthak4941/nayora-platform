@@ -29,7 +29,9 @@ export async function sendConsentEmailIfConfigured(params: {
 
   const resendKey = process.env.RESEND_API_KEY?.trim();
   const fromEmail =
-    process.env.NAYORA_EMAIL_FROM?.trim() || "NAYORA Alerts <noreply@nayora.in>";
+    process.env.NAYORA_EMAIL_FROM?.trim() ||
+    process.env.EMAIL_FROM?.trim() ||
+    "NAYORA Alerts <onboarding@resend.dev>";
 
   if (!resendKey) {
     db.prepare(
