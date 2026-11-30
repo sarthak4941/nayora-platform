@@ -6,20 +6,43 @@ import {
   signSessionToken,
 } from "@/lib/auth";
 import {
-  getOtpProviderStatus,
-  requestEmailOtp,
-  requestSmsOtp,
-  verifyOtpChallenge,
-  type OtpIntent,
-} from "@/lib/otp-auth";
-import {
   authenticateUser,
+  createUserAccount,
   getDemoUserAccount,
   getProfileByUserId,
 } from "@/lib/repository";
 import { pullUserWorkspaceFromTurso } from "@/lib/turso";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+// Simple in-memory login rate limiter: max 10 attempts per IP per 15 minutes
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_ATTEMPTS = 10;
+
+function checkLoginRateLimit(ip: string): {
+  allowed: boolean;
+  retryAfterSeconds: number;
+} {
+  const now = Date.now();
+  const entry = loginAttempts.get(ip);
+  if (!entry || now > entry.resetAt) {
+    loginAttempts.set(ip, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+  if (entry.count >= LOGIN_MAX_ATTEMPTS) {
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.ceil((entry.resetAt - now) / 1000),
+    };
+  }
+  entry.count += 1;
+  return { allowed: true, retryAfterSeconds: 0 };
+}
+
+function resetLoginRateLimit(ip: string) {
+  loginAttempts.delete(ip);
+}
 
 function getClientIp(request: Request): string {
   const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
@@ -29,39 +52,18 @@ function getClientIp(request: Request): string {
 
 export async function GET() {
   const user = await getSessionUser();
-  const providers = getOtpProviderStatus();
   if (!user) {
-    return NextResponse.json({
-      user: null,
-      profile: null,
-      otpCapabilities: {
-        emailAvailable: providers.emailConfigured,
-        emailDomainPending: providers.emailDomainPending,
-        smsAvailable: providers.smsConfigured,
-      },
-    });
+    return NextResponse.json({ user: null, profile: null });
   }
   const profile = getProfileByUserId(user.id);
-  return NextResponse.json({
-    user,
-    profile,
-    otpCapabilities: {
-      emailAvailable: providers.emailConfigured,
-      emailDomainPending: providers.emailDomainPending,
-      smsAvailable: providers.smsConfigured,
-    },
-  });
+  return NextResponse.json({ user, profile });
 }
 
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
       action?: string;
-      intent?: OtpIntent;
       email?: string;
-      phone?: string;
-      code?: string;
-      challengeId?: string;
       password?: string;
       confirmPassword?: string;
       displayName?: string;
@@ -71,143 +73,75 @@ export async function POST(request: Request) {
     const cookieOpts = getSessionCookieOptions(request);
     const clientIp = getClientIp(request);
 
+    // ── Logout ────────────────────────────────────────────────────────────
     if (action === "logout") {
-      const response = NextResponse.json({
-        ok: true,
-        user: null,
-        profile: null,
-      });
-      response.cookies.set(SESSION_COOKIE_NAME, "", {
-        ...cookieOpts,
-        maxAge: 0,
-      });
+      const response = NextResponse.json({ ok: true, user: null, profile: null });
+      response.cookies.set(SESSION_COOKIE_NAME, "", { ...cookieOpts, maxAge: 0 });
       return response;
     }
 
+    // ── Demo ──────────────────────────────────────────────────────────────
     if (action === "demo") {
       const user = getDemoUserAccount();
       const profile = getProfileByUserId(user.id);
       const response = NextResponse.json({ ok: true, user, profile });
-      response.cookies.set(
-        SESSION_COOKIE_NAME,
-        signSessionToken(user.id),
-        cookieOpts
-      );
+      response.cookies.set(SESSION_COOKIE_NAME, signSessionToken(user.id), cookieOpts);
       return response;
     }
 
-    if (action === "request_email_otp") {
-      const intent: OtpIntent = body.intent === "register" ? "register" : "login";
-      const res = await requestEmailOtp({
-        email: body.email || "",
-        intent,
-        displayName: body.displayName,
-        clientIp,
-      });
-      if (!res.ok) {
-        return NextResponse.json(
-          {
-            error: res.error,
-            cooldownSeconds: res.cooldownSeconds,
-            missingCredentials: res.missingCredentials,
-          },
-          { status: res.httpStatus ?? 400 }
-        );
-      }
-      return NextResponse.json({
-        ok: true,
-        challengeId: res.challengeId,
-        cooldownSeconds: res.cooldownSeconds,
-        expiresInSeconds: res.expiresInSeconds,
-      });
-    }
+    // ── Register ──────────────────────────────────────────────────────────
+    if (action === "register") {
+      const email = (body.email || "").trim().toLowerCase();
+      const password = body.password || "";
+      const displayName = (body.displayName || "").trim();
 
-    if (action === "verify_email_otp") {
-      const res = await verifyOtpChallenge({
-        challengeId: body.challengeId || "",
-        channel: "email",
-        destination: body.email || "",
-        code: body.code || "",
-        clientIp,
-      });
-      if (!res.ok || !res.user) {
+      if (!email || !EMAIL_RE.test(email)) {
         return NextResponse.json(
-          { error: res.error || "Unable to verify email code." },
-          { status: res.httpStatus ?? 400 }
+          { error: "Please enter a valid email address." },
+          { status: 400 }
         );
       }
-      const response = NextResponse.json({
-        ok: true,
-        user: res.user,
-        profile: res.profile ?? null,
-        isNewAccount: Boolean(res.isNewAccount),
-      });
-      response.cookies.set(
-        SESSION_COOKIE_NAME,
-        signSessionToken(res.user.id),
-        cookieOpts
-      );
+      if (displayName.length < 2) {
+        return NextResponse.json(
+          { error: "Please enter your full name." },
+          { status: 400 }
+        );
+      }
+      if (password.length < 8) {
+        return NextResponse.json(
+          { error: "Password must be at least 8 characters." },
+          { status: 400 }
+        );
+      }
+
+      let user;
+      try {
+        user = createUserAccount(email, password, displayName);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        if (msg === "EMAIL_EXISTS") {
+          return NextResponse.json(
+            {
+              error:
+                "An account with this email already exists. Please sign in or use a different email.",
+            },
+            { status: 409 }
+          );
+        }
+        throw err;
+      }
+
+      const profile = getProfileByUserId(user.id);
+      const response = NextResponse.json({ ok: true, user, profile: profile ?? null });
+      response.cookies.set(SESSION_COOKIE_NAME, signSessionToken(user.id), cookieOpts);
       return response;
     }
 
-    if (action === "request_sms_otp") {
-      const intent: OtpIntent = body.intent === "register" ? "register" : "login";
-      const res = await requestSmsOtp({
-        phone: body.phone || "",
-        intent,
-        displayName: body.displayName,
-        optionalEmail: body.email,
-        clientIp,
-      });
-      if (!res.ok) {
-        return NextResponse.json(
-          {
-            error: res.error,
-            cooldownSeconds: res.cooldownSeconds,
-            missingCredentials: res.missingCredentials,
-          },
-          { status: res.httpStatus ?? 400 }
-        );
-      }
-      return NextResponse.json({
-        ok: true,
-        challengeId: res.challengeId,
-        cooldownSeconds: res.cooldownSeconds,
-        expiresInSeconds: res.expiresInSeconds,
-      });
-    }
-
-    if (action === "verify_sms_otp") {
-      const res = await verifyOtpChallenge({
-        challengeId: body.challengeId || "",
-        channel: "sms",
-        destination: body.phone || "",
-        code: body.code || "",
-        clientIp,
-      });
-      if (!res.ok || !res.user) {
-        return NextResponse.json(
-          { error: res.error || "Unable to verify SMS code." },
-          { status: res.httpStatus ?? 400 }
-        );
-      }
-      const response = NextResponse.json({
-        ok: true,
-        user: res.user,
-        profile: res.profile ?? null,
-        isNewAccount: Boolean(res.isNewAccount),
-      });
-      response.cookies.set(
-        SESSION_COOKIE_NAME,
-        signSessionToken(res.user.id),
-        cookieOpts
-      );
-      return response;
-    }
-
+    // ── Login ─────────────────────────────────────────────────────────────
     if (action === "login") {
       const email = (body.email || "").trim().toLowerCase();
       const password = body.password || "";
+
       if (!email || !EMAIL_RE.test(email)) {
         return NextResponse.json(
           { error: "Please enter a valid email address." },
@@ -220,6 +154,17 @@ export async function POST(request: Request) {
           { status: 400 }
         );
       }
+
+      const rateCheck = checkLoginRateLimit(clientIp);
+      if (!rateCheck.allowed) {
+        return NextResponse.json(
+          {
+            error: `Too many login attempts. Please try again in ${rateCheck.retryAfterSeconds} seconds.`,
+          },
+          { status: 429 }
+        );
+      }
+
       await pullUserWorkspaceFromTurso({ email });
       const user = authenticateUser(email, password);
       if (!user) {
@@ -228,30 +173,15 @@ export async function POST(request: Request) {
           { status: 401 }
         );
       }
+
+      resetLoginRateLimit(clientIp);
       const profile = getProfileByUserId(user.id);
       const response = NextResponse.json({ ok: true, user, profile });
-      response.cookies.set(
-        SESSION_COOKIE_NAME,
-        signSessionToken(user.id),
-        cookieOpts
-      );
+      response.cookies.set(SESSION_COOKIE_NAME, signSessionToken(user.id), cookieOpts);
       return response;
     }
 
-    if (action === "register") {
-      return NextResponse.json(
-        {
-          error:
-            "Email or mobile OTP verification is mandatory before creating a new NAYORA student account.",
-        },
-        { status: 400 }
-      );
-    }
-
-    return NextResponse.json(
-      { error: "Unsupported auth action." },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "Unsupported auth action." }, { status: 400 });
   } catch {
     return NextResponse.json(
       { error: "Unable to process authentication request." },
