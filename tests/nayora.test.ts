@@ -91,6 +91,7 @@ import {
 import { decryptPrivateBuffer, encryptPrivateBuffer } from "../src/lib/storage.ts";
 import {
   clearOtpRateLimitsForTests,
+  getConfiguredEmailSender,
   getOtpProviderStatus,
   requestEmailOtp,
   requestSmsOtp,
@@ -1054,11 +1055,30 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
       assert.equal(dupSms.ok, false);
       assert.equal(dupSms.httpStatus, 409);
 
-      // Resend error handling (403 unverified domain & EMAIL_FROM support)
+      // Resend testing sender (onboarding@resend.dev) & error handling (403 restriction, RESEND_TEST_OWNER_EMAIL)
       const savedEmailFrom = process.env.EMAIL_FROM;
-      process.env.EMAIL_FROM = "NAYORA <no-reply@nayora.example>";
+      const savedNayoraFrom = process.env.NAYORA_EMAIL_FROM;
+      const savedTestOwner = process.env.RESEND_TEST_OWNER_EMAIL;
+      delete process.env.EMAIL_FROM;
+      process.env.NAYORA_EMAIL_FROM = "onboarding@resend.dev";
+      process.env.RESEND_TEST_OWNER_EMAIL = "owner@resend-test.example";
       try {
-        assert.equal(getOtpProviderStatus().emailSenderConfigured, true);
+        const senderCfg = getConfiguredEmailSender();
+        assert.equal(senderCfg.fromEmail, "NAYORA <onboarding@resend.dev>");
+        assert.equal(senderCfg.isTestingSender, true);
+        assert.equal(getOtpProviderStatus().isTestingSender, true);
+
+        const nonOwnerBlocked = await requestEmailOtp({
+          email: "other.student@college.edu",
+          intent: "register",
+          displayName: "Other Student",
+          clientIp: "10.0.0.5",
+        });
+        assert.equal(nonOwnerBlocked.ok, false);
+        assert.equal(nonOwnerBlocked.httpStatus, 403);
+        assert.match(nonOwnerBlocked.error || "", /owner email/i);
+
+        delete process.env.RESEND_TEST_OWNER_EMAIL;
         globalThis.fetch = (async () =>
           new Response(
             JSON.stringify({
@@ -1076,11 +1096,15 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
         });
         assert.equal(domainBlocked.ok, false);
         assert.equal(domainBlocked.httpStatus, 502);
-        assert.match(domainBlocked.error || "", /verified custom sender domain/i);
+        assert.match(domainBlocked.error || "", /onboarding@resend\.dev|owner email/i);
         assert.doesNotMatch(domainBlocked.error || "", /re_test_key/i);
       } finally {
         if (savedEmailFrom === undefined) delete process.env.EMAIL_FROM;
         else process.env.EMAIL_FROM = savedEmailFrom;
+        if (savedNayoraFrom === undefined) delete process.env.NAYORA_EMAIL_FROM;
+        else process.env.NAYORA_EMAIL_FROM = savedNayoraFrom;
+        if (savedTestOwner === undefined) delete process.env.RESEND_TEST_OWNER_EMAIL;
+        else process.env.RESEND_TEST_OWNER_EMAIL = savedTestOwner;
       }
 
       // Stream backend without key emits clean branded error without technical leak

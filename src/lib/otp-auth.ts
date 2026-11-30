@@ -130,23 +130,42 @@ export function validateMobileNumber(
 export function getConfiguredEmailSender(): {
   fromEmail: string;
   hasCustomSender: boolean;
+  isTestingSender: boolean;
 } {
   const custom =
     process.env.NAYORA_EMAIL_FROM?.trim() || process.env.EMAIL_FROM?.trim() || "";
+  if (!custom || /^([^<]*<)?onboarding@resend\.dev>?$/i.test(custom)) {
+    return {
+      fromEmail: "NAYORA <onboarding@resend.dev>",
+      hasCustomSender: false,
+      isTestingSender: true,
+    };
+  }
+  const usesOnboarding = /onboarding@resend\.dev/i.test(custom);
   return {
-    fromEmail: custom || "NAYORA Verification <onboarding@resend.dev>",
-    hasCustomSender: Boolean(custom),
+    fromEmail: custom,
+    hasCustomSender: !usesOnboarding,
+    isTestingSender: usesOnboarding,
   };
+}
+
+export function getAllowedResendTestEmail(): string {
+  return (
+    process.env.RESEND_TEST_OWNER_EMAIL?.trim().toLowerCase() ||
+    process.env.NAYORA_TEST_OTP_EMAIL?.trim().toLowerCase() ||
+    ""
+  );
 }
 
 export function getOtpProviderStatus(): {
   emailConfigured: boolean;
   emailSenderConfigured: boolean;
+  isTestingSender: boolean;
   smsConfigured: boolean;
   smsMode: "twilio_verify" | "twilio_sms" | "unconfigured";
 } {
   const emailConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
-  const { hasCustomSender } = getConfiguredEmailSender();
+  const { hasCustomSender, isTestingSender } = getConfiguredEmailSender();
   const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
   const token = process.env.TWILIO_AUTH_TOKEN?.trim();
   const verifySid = process.env.TWILIO_VERIFY_SERVICE_SID?.trim();
@@ -161,6 +180,7 @@ export function getOtpProviderStatus(): {
   return {
     emailConfigured,
     emailSenderConfigured: hasCustomSender,
+    isTestingSender,
     smsConfigured: smsMode !== "unconfigured",
     smsMode,
   };
@@ -211,7 +231,7 @@ async function dispatchEmailViaResend(params: {
   intent: OtpIntent;
 }): Promise<{ ok: boolean; httpStatus?: number; error?: string }> {
   const apiKey = process.env.RESEND_API_KEY?.trim();
-  const { fromEmail, hasCustomSender } = getConfiguredEmailSender();
+  const { fromEmail, hasCustomSender, isTestingSender } = getConfiguredEmailSender();
 
   if (!apiKey) {
     return {
@@ -313,8 +333,9 @@ async function dispatchEmailViaResend(params: {
       return {
         ok: false,
         httpStatus: 502,
-        error:
-          "Email delivery requires a verified custom sender domain configured on the server before sending to external addresses.",
+        error: isTestingSender
+          ? "Using Resend's testing sender (onboarding@resend.dev), OTP emails can only be sent to your verified Resend account owner email."
+          : "Email delivery requires a verified custom sender domain configured on the server before sending to external addresses.",
       };
     }
     if (res.status === 401 || res.status === 403) {
@@ -484,9 +505,26 @@ export async function requestEmailOtp(params: {
       ok: false,
       httpStatus: 503,
       missingCredentials: true,
-      requiredEnv: ["RESEND_API_KEY", "NAYORA_EMAIL_FROM"],
+      requiredEnv: ["RESEND_API_KEY"],
       error:
         "Email verification is temporarily unavailable because email delivery is not configured yet on the server.",
+    };
+  }
+
+  const allowedOwnerEmail = getAllowedResendTestEmail();
+  if (
+    status.isTestingSender &&
+    allowedOwnerEmail &&
+    normalizedEmail !== allowedOwnerEmail
+  ) {
+    console.warn(
+      `[NAYORA Auth] email_otp_blocked_non_owner_during_testing`
+    );
+    return {
+      ok: false,
+      httpStatus: 403,
+      error:
+        "During initial testing with onboarding@resend.dev, verification emails are restricted to the verified Resend account owner email address.",
     };
   }
 
