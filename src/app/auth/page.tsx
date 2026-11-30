@@ -32,6 +32,7 @@ export default async function AuthPage({
             : undefined
         }
         emailOtpAvailable={otpProviders.emailConfigured}
+        emailDomainPending={otpProviders.emailDomainPending}
         smsOtpAvailable={otpProviders.smsConfigured}
       />
     </div>

@@ -14,14 +14,10 @@ import {
 } from "@/lib/otp-auth";
 import {
   authenticateUser,
-  createUserAccount,
   getDemoUserAccount,
   getProfileByUserId,
 } from "@/lib/repository";
-import {
-  pullUserWorkspaceFromTurso,
-  pushUserWorkspaceToTurso,
-} from "@/lib/turso";
+import { pullUserWorkspaceFromTurso } from "@/lib/turso";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -40,6 +36,7 @@ export async function GET() {
       profile: null,
       otpCapabilities: {
         emailAvailable: providers.emailConfigured,
+        emailDomainPending: providers.emailDomainPending,
         smsAvailable: providers.smsConfigured,
       },
     });
@@ -50,6 +47,7 @@ export async function GET() {
     profile,
     otpCapabilities: {
       emailAvailable: providers.emailConfigured,
+      emailDomainPending: providers.emailDomainPending,
       smsAvailable: providers.smsConfigured,
     },
   });
@@ -241,59 +239,13 @@ export async function POST(request: Request) {
     }
 
     if (action === "register") {
-      const email = (body.email || "").trim().toLowerCase();
-      const password = body.password || "";
-      const confirmPassword = body.confirmPassword;
-      const displayName = (body.displayName || "").trim();
-
-      if (!displayName || displayName.length < 2) {
-        return NextResponse.json(
-          { error: "Please enter your full name (at least 2 characters)." },
-          { status: 400 }
-        );
-      }
-      if (!email || !EMAIL_RE.test(email)) {
-        return NextResponse.json(
-          { error: "Please enter a valid email address." },
-          { status: 400 }
-        );
-      }
-      if (password.length < 8) {
-        return NextResponse.json(
-          { error: "Password must be at least 8 characters long." },
-          { status: 400 }
-        );
-      }
-      if (confirmPassword !== undefined && password !== confirmPassword) {
-        return NextResponse.json(
-          { error: "Passwords do not match." },
-          { status: 400 }
-        );
-      }
-
-      try {
-        await pullUserWorkspaceFromTurso({ email });
-        const user = createUserAccount(email, password, displayName);
-        await pushUserWorkspaceToTurso(user.id);
-        const response = NextResponse.json({ ok: true, user, profile: null });
-        response.cookies.set(
-          SESSION_COOKIE_NAME,
-          signSessionToken(user.id),
-          cookieOpts
-        );
-        return response;
-      } catch (err) {
-        if (err instanceof Error && err.message === "EMAIL_EXISTS") {
-          return NextResponse.json(
-            {
-              error:
-                "An account with that email already exists. Try signing in instead.",
-            },
-            { status: 409 }
-          );
-        }
-        throw err;
-      }
+      return NextResponse.json(
+        {
+          error:
+            "Email or mobile OTP verification is mandatory before creating a new NAYORA student account.",
+        },
+        { status: 400 }
+      );
     }
 
     return NextResponse.json(

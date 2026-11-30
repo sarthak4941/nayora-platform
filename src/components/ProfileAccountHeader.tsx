@@ -21,7 +21,7 @@ function getInitials(displayName: string): string {
 
 export function ProfileAccountHeader({ user }: { user: UserAccount }) {
   const router = useRouter();
-  const { activateDemoAccount, logout } = useSession();
+  const { logout } = useSession();
   const initials = getInitials(user.displayName);
 
   return (
@@ -60,18 +60,6 @@ export function ProfileAccountHeader({ user }: { user: UserAccount }) {
           <SlidersHorizontal className="h-3.5 w-3.5" />
           <span>Preferences</span>
         </Link>
-        {!user.isDemo && (
-          <button
-            type="button"
-            onClick={async () => {
-              const ok = await activateDemoAccount();
-              if (ok) router.refresh();
-            }}
-            className="rounded-lg border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--ny-gold-text)] hover:opacity-90"
-          >
-            Switch to Demo Student
-          </button>
-        )}
         <button
           type="button"
           onClick={async () => {

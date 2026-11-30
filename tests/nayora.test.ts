@@ -91,6 +91,7 @@ import {
 import { decryptPrivateBuffer, encryptPrivateBuffer } from "../src/lib/storage.ts";
 import {
   clearOtpRateLimitsForTests,
+  getAllowedResendTestEmail,
   getConfiguredEmailSender,
   getOtpProviderStatus,
   requestEmailOtp,
@@ -1137,6 +1138,199 @@ describe("NAYORA Phase 2 — India-First Eligibility, Auth & Security Suite", ()
       else process.env.TWILIO_VERIFY_SERVICE_SID = savedVerifySid;
       if (savedFrom === undefined) delete process.env.TWILIO_FROM_NUMBER;
       else process.env.TWILIO_FROM_NUMBER = savedFrom;
+    }
+  });
+
+  it("supports open public student registration across distinct external email recipients in production mode", async () => {
+    assert.equal(validateEmailAddress(DEMO_ACCOUNT_CREDENTIALS.email).ok, false);
+    assert.equal(validateEmailAddress("919876543210@phone.nayora.local").ok, false);
+
+    const savedVercelEnv = process.env.VERCEL_ENV;
+    const savedResend = process.env.RESEND_API_KEY;
+    const savedEmailFrom = process.env.EMAIL_FROM;
+    const savedNayoraFrom = process.env.NAYORA_EMAIL_FROM;
+    const savedTestOwner = process.env.RESEND_TEST_OWNER_EMAIL;
+    const savedFetch = globalThis.fetch;
+
+    clearOtpRateLimitsForTests();
+    try {
+      process.env.VERCEL_ENV = "production";
+      process.env.RESEND_API_KEY = "re_prod_test_key";
+      process.env.RESEND_TEST_OWNER_EMAIL = "owner.personal@gmail.com";
+      delete process.env.EMAIL_FROM;
+      process.env.NAYORA_EMAIL_FROM = "onboarding@resend.dev";
+
+      // Production must ignore testing owner restrictions and require a verified custom domain
+      assert.equal(getAllowedResendTestEmail(), "");
+      const pendingStatus = getOtpProviderStatus();
+      assert.equal(pendingStatus.emailDomainPending, true);
+      assert.equal(pendingStatus.emailConfigured, false);
+
+      let fetchCalls = 0;
+      globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        return new Response(JSON.stringify({ id: "unexpected" }), { status: 200 });
+      }) as typeof fetch;
+
+      const blockedPendingDomain = await requestEmailOtp({
+        email: "ananya.verma@iitb.ac.in",
+        intent: "register",
+        displayName: "Ananya Verma",
+        clientIp: "10.0.2.10",
+      });
+      assert.equal(blockedPendingDomain.ok, false);
+      assert.equal(blockedPendingDomain.httpStatus, 503);
+      assert.equal(fetchCalls, 0);
+
+      // Once custom domain sender is configured in production, any valid external student email works
+      process.env.NAYORA_EMAIL_FROM = "NAYORA <no-reply@mail.nayora.example>";
+      const liveStatus = getOtpProviderStatus();
+      assert.equal(liveStatus.emailDomainPending, false);
+      assert.equal(liveStatus.emailConfigured, true);
+      assert.equal(liveStatus.isTestingSender, false);
+
+      const capturedPayloads: Array<{
+        from: string;
+        to: string[];
+        otp: string;
+      }> = [];
+
+      globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
+        const url = String(input);
+        const rawBody = typeof init?.body === "string" ? init.body : "";
+        if (url.includes("api.resend.com/emails")) {
+          const parsed = JSON.parse(rawBody) as {
+            from: string;
+            to: string[];
+            text?: string;
+            html?: string;
+          };
+          const otpMatch = (parsed.text || parsed.html || "").match(/\b(\d{6})\b/);
+          capturedPayloads.push({
+            from: parsed.from,
+            to: parsed.to,
+            otp: otpMatch?.[1] || "",
+          });
+          return new Response(
+            JSON.stringify({ id: `email-prod-${capturedPayloads.length}` }),
+            { status: 200 }
+          );
+        }
+        return new Response("unexpected url", { status: 500 });
+      }) as typeof fetch;
+
+      const req1 = await requestEmailOtp({
+        email: "ananya.verma@iitb.ac.in",
+        intent: "register",
+        displayName: "Ananya Verma",
+        clientIp: "10.0.2.11",
+      });
+      assert.equal(req1.ok, true);
+      assert.ok(req1.challengeId);
+
+      const req2 = await requestEmailOtp({
+        email: "rohan.deshmukh@gmail.com",
+        intent: "register",
+        displayName: "Rohan Deshmukh",
+        clientIp: "10.0.2.12",
+      });
+      assert.equal(req2.ok, true);
+      assert.ok(req2.challengeId);
+
+      assert.equal(capturedPayloads.length, 2);
+      assert.equal(capturedPayloads[0].from, "NAYORA <no-reply@mail.nayora.example>");
+      assert.deepEqual(capturedPayloads[0].to, ["ananya.verma@iitb.ac.in"]);
+      assert.match(capturedPayloads[0].otp, /^\d{6}$/);
+
+      assert.equal(capturedPayloads[1].from, "NAYORA <no-reply@mail.nayora.example>");
+      assert.deepEqual(capturedPayloads[1].to, ["rohan.deshmukh@gmail.com"]);
+      assert.match(capturedPayloads[1].otp, /^\d{6}$/);
+
+      // Student 2 cannot verify with Student 1's challenge ID or mismatched destination
+      const crossMismatch = await verifyOtpChallenge({
+        challengeId: req1.challengeId!,
+        channel: "email",
+        destination: "rohan.deshmukh@gmail.com",
+        code: capturedPayloads[0].otp,
+      });
+      assert.equal(crossMismatch.ok, false);
+
+      const ver1 = await verifyOtpChallenge({
+        challengeId: req1.challengeId!,
+        channel: "email",
+        destination: "ananya.verma@iitb.ac.in",
+        code: capturedPayloads[0].otp,
+      });
+      assert.equal(ver1.ok, true);
+      assert.equal(ver1.isNewAccount, true);
+      assert.equal(ver1.user?.email, "ananya.verma@iitb.ac.in");
+      assert.equal(ver1.user?.emailVerified, true);
+      assert.equal(ver1.user?.isDemo, false);
+      assert.equal(ver1.user?.role, "student");
+
+      const ver2 = await verifyOtpChallenge({
+        challengeId: req2.challengeId!,
+        channel: "email",
+        destination: "rohan.deshmukh@gmail.com",
+        code: capturedPayloads[1].otp,
+      });
+      assert.equal(ver2.ok, true);
+      assert.equal(ver2.isNewAccount, true);
+      assert.equal(ver2.user?.email, "rohan.deshmukh@gmail.com");
+      assert.equal(ver2.user?.emailVerified, true);
+      assert.equal(ver2.user?.isDemo, false);
+      assert.equal(ver2.user?.role, "student");
+
+      assert.notEqual(ver1.user!.id, ver2.user!.id);
+
+      // Independent profiles & saved state remain strictly isolated per student
+      upsertProfile(ver1.user!.id, {
+        fullName: "Ananya Verma",
+        educationLevel: "undergraduate",
+        institution: "IIT Bombay",
+        fieldOfStudy: "Computer Science",
+        yearOfStudy: "3rd Year",
+        graduationYear: 2027,
+        gpaRaw: 9.1,
+        gpaScale: "10.0",
+        age: 20,
+        annualFamilyIncomeInr: 450000,
+        country: "India",
+        stateRegion: "Maharashtra",
+        district: "Mumbai",
+        city: "Mumbai",
+        cityTier: "tier_1",
+        citizenship: "India",
+        interests: ["AI Research"],
+        skills: ["Python"],
+        opportunityPreferences: ["internship"],
+        firstGeneration: false,
+        financialNeedEligible: true,
+        underrepresentedStem: true,
+        remoteOnly: false,
+      });
+      saveOpportunityForUser(
+        ver1.user!.id,
+        SEED_OPPORTUNITIES[0].id,
+        "Ananya private save"
+      );
+      assert.equal(listSavedOpportunities(ver1.user!.id).length, 1);
+      assert.equal(listSavedOpportunities(ver2.user!.id).length, 0);
+      assert.equal(getProfileByUserId(ver1.user!.id)?.fullName, "Ananya Verma");
+      assert.equal(getProfileByUserId(ver2.user!.id), null);
+    } finally {
+      globalThis.fetch = savedFetch;
+      clearOtpRateLimitsForTests();
+      if (savedVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = savedVercelEnv;
+      if (savedResend === undefined) delete process.env.RESEND_API_KEY;
+      else process.env.RESEND_API_KEY = savedResend;
+      if (savedEmailFrom === undefined) delete process.env.EMAIL_FROM;
+      else process.env.EMAIL_FROM = savedEmailFrom;
+      if (savedNayoraFrom === undefined) delete process.env.NAYORA_EMAIL_FROM;
+      else process.env.NAYORA_EMAIL_FROM = savedNayoraFrom;
+      if (savedTestOwner === undefined) delete process.env.RESEND_TEST_OWNER_EMAIL;
+      else process.env.RESEND_TEST_OWNER_EMAIL = savedTestOwner;
     }
   });
 });

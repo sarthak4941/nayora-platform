@@ -62,7 +62,7 @@ export async function getSessionUser(): Promise<UserAccount | null> {
 
 export async function requireAdminUser(): Promise<UserAccount | null> {
   const user = await getSessionUser();
-  if (!user || user.role !== "admin") return null;
+  if (!user || user.isDemo || user.role !== "admin") return null;
   return user;
 }
 

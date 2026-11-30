@@ -42,6 +42,7 @@ export function AuthPageClient({
   isAuthenticated,
   currentUserContact,
   emailOtpAvailable,
+  emailDomainPending = false,
   smsOtpAvailable,
 }: {
   initialMode: "login" | "register";
@@ -49,6 +50,7 @@ export function AuthPageClient({
   isAuthenticated: boolean;
   currentUserContact?: string;
   emailOtpAvailable: boolean;
+  emailDomainPending?: boolean;
   smsOtpAvailable: boolean;
 }) {
   const router = useRouter();
@@ -294,20 +296,19 @@ export function AuthPageClient({
     e.preventDefault();
     setServerError("");
     setSuccessMsg("");
-    const errs: Record<string, string> = {};
-    if (mode === "register" && displayName.trim().length < 2) {
-      errs.displayName = "Please enter your full name (at least 2 characters).";
+    if (mode === "register") {
+      setMethod("email_otp");
+      setServerError(
+        "Please verify your email or mobile OTP to create your NAYORA student account."
+      );
+      return;
     }
+    const errs: Record<string, string> = {};
     if (!email.trim() || !EMAIL_RE.test(email.trim())) {
       errs.email = "Please enter a valid email address (e.g., ananya@college.edu).";
     }
     if (!password) {
       errs.password = "Please enter your password.";
-    } else if (mode === "register" && password.length < 8) {
-      errs.password = "Password must be at least 8 characters long.";
-    }
-    if (mode === "register" && password !== confirmPassword) {
-      errs.confirmPassword = "Passwords do not match.";
     }
     setFieldErrors(errs);
     if (Object.keys(errs).length > 0) return;
@@ -319,11 +320,9 @@ export function AuthPageClient({
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
         body: JSON.stringify({
-          action: mode,
+          action: "login",
           email: email.trim().toLowerCase(),
           password,
-          confirmPassword: mode === "register" ? confirmPassword : undefined,
-          displayName: mode === "register" ? displayName.trim() : undefined,
         }),
       });
       const data = (await res.json()) as {
@@ -335,7 +334,7 @@ export function AuthPageClient({
         setServerError(data.error || "Authentication could not be completed.");
         return;
       }
-      await redirectAfterAuth(mode === "register", data.profile);
+      await redirectAfterAuth(false, data.profile);
     } catch {
       setServerError(
         "Unable to connect to authentication service. Please try again."
@@ -431,6 +430,9 @@ export function AuthPageClient({
               data-testid="auth-mode-register"
               onClick={() => {
                 setMode("register");
+                if (method === "password") {
+                  setMethod("email_otp");
+                }
                 resetMessagesAndChallenge();
               }}
               className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
@@ -460,7 +462,9 @@ export function AuthPageClient({
         <div
           role="tablist"
           aria-label="Verification method"
-          className="mt-5 grid grid-cols-3 gap-2 rounded-xl border border-[var(--ny-border-strong)] bg-[var(--ny-surface-alt)] p-1"
+          className={`mt-5 grid gap-2 rounded-xl border border-[var(--ny-border-strong)] bg-[var(--ny-surface-alt)] p-1 ${
+            mode === "register" ? "grid-cols-2" : "grid-cols-3"
+          }`}
         >
           <button
             type="button"
@@ -496,23 +500,25 @@ export function AuthPageClient({
             <Phone className="h-3.5 w-3.5 shrink-0" />
             <span>Mobile OTP</span>
           </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={method === "password"}
-            onClick={() => {
-              setMethod("password");
-              resetMessagesAndChallenge();
-            }}
-            className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold transition-colors ${
-              method === "password"
-                ? "bg-[var(--ny-surface-solid)] text-[var(--ny-accent-text)] shadow-sm border border-[var(--ny-border)]"
-                : "text-[var(--ny-text-muted)] hover:text-[var(--ny-text)]"
-            }`}
-          >
-            <KeyRound className="h-3.5 w-3.5 shrink-0" />
-            <span>Password</span>
-          </button>
+          {mode === "login" && (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={method === "password"}
+              onClick={() => {
+                setMethod("password");
+                resetMessagesAndChallenge();
+              }}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-xs font-semibold transition-colors ${
+                method === "password"
+                  ? "bg-[var(--ny-surface-solid)] text-[var(--ny-accent-text)] shadow-sm border border-[var(--ny-border)]"
+                  : "text-[var(--ny-text-muted)] hover:text-[var(--ny-text)]"
+              }`}
+            >
+              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+              <span>Password</span>
+            </button>
+          )}
         </div>
 
         {/* Honest Provider Availability Notice when credentials are missing on server */}
@@ -520,8 +526,9 @@ export function AuthPageClient({
           <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-[var(--ny-gold-border)] bg-[var(--ny-gold-soft)] p-3 text-xs text-[var(--ny-gold-text)]">
             <Info className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              Live email OTP delivery is currently unavailable until server email delivery
-              credentials are configured by the administrator.
+              {emailDomainPending
+                ? "Public email registration requires a verified NAYORA sender domain configured by the administrator."
+                : "Live email OTP delivery is currently unavailable until server email delivery credentials are configured by the administrator."}
             </span>
           </div>
         )}

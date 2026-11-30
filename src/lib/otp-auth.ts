@@ -90,11 +90,14 @@ export function validateEmailAddress(
   if (!normalized || normalized.length > 254 || !EMAIL_RE.test(normalized)) {
     return { ok: false, error: "Please enter a valid email address." };
   }
-  if (normalized === DEMO_ACCOUNT_CREDENTIALS.email) {
+  if (
+    normalized === DEMO_ACCOUNT_CREDENTIALS.email ||
+    normalized.endsWith(".nayora.local")
+  ) {
     return {
       ok: false,
       error:
-        "The demonstration email cannot be used for real student verification. Use Demo Exploration or enter your own email.",
+        "Reserved demonstration emails cannot be used for real student registration. Enter your own email address.",
     };
   }
   return { ok: true, normalized };
@@ -127,6 +130,10 @@ export function validateMobileNumber(
   return { ok: true, normalized: stripped };
 }
 
+export function isProductionOtpRuntime(): boolean {
+  return process.env.VERCEL_ENV === "production";
+}
+
 export function getConfiguredEmailSender(): {
   fromEmail: string;
   hasCustomSender: boolean;
@@ -150,6 +157,8 @@ export function getConfiguredEmailSender(): {
 }
 
 export function getAllowedResendTestEmail(): string {
+  // Never restrict recipients in production deployments
+  if (isProductionOtpRuntime()) return "";
   return (
     process.env.RESEND_TEST_OWNER_EMAIL?.trim().toLowerCase() ||
     process.env.NAYORA_TEST_OTP_EMAIL?.trim().toLowerCase() ||
@@ -159,13 +168,21 @@ export function getAllowedResendTestEmail(): string {
 
 export function getOtpProviderStatus(): {
   emailConfigured: boolean;
+  emailDomainPending: boolean;
   emailSenderConfigured: boolean;
   isTestingSender: boolean;
   smsConfigured: boolean;
   smsMode: "twilio_verify" | "twilio_sms" | "unconfigured";
 } {
-  const emailConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
+  const hasResendKey = Boolean(process.env.RESEND_API_KEY?.trim());
   const { hasCustomSender, isTestingSender } = getConfiguredEmailSender();
+  const isProd = isProductionOtpRuntime();
+  // Production requires both RESEND_API_KEY and a verified non-sandbox sender domain
+  const emailConfigured = isProd
+    ? hasResendKey && hasCustomSender && !isTestingSender
+    : hasResendKey;
+  const emailDomainPending = isProd && hasResendKey && (!hasCustomSender || isTestingSender);
+
   const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
   const token = process.env.TWILIO_AUTH_TOKEN?.trim();
   const verifySid = process.env.TWILIO_VERIFY_SERVICE_SID?.trim();
@@ -179,7 +196,8 @@ export function getOtpProviderStatus(): {
 
   return {
     emailConfigured,
-    emailSenderConfigured: hasCustomSender,
+    emailDomainPending,
+    emailSenderConfigured: hasCustomSender && !isTestingSender,
     isTestingSender,
     smsConfigured: smsMode !== "unconfigured",
     smsMode,
@@ -501,11 +519,23 @@ export async function requestEmailOtp(params: {
 
   const status = getOtpProviderStatus();
   if (!status.emailConfigured) {
+    if (status.emailDomainPending) {
+      return {
+        ok: false,
+        httpStatus: 503,
+        missingCredentials: true,
+        requiredEnv: ["NAYORA_EMAIL_FROM"],
+        error:
+          "Public email OTP delivery requires a verified NAYORA sender domain configured by the administrator.",
+      };
+    }
     return {
       ok: false,
       httpStatus: 503,
       missingCredentials: true,
-      requiredEnv: ["RESEND_API_KEY"],
+      requiredEnv: isProductionOtpRuntime()
+        ? ["RESEND_API_KEY", "NAYORA_EMAIL_FROM"]
+        : ["RESEND_API_KEY"],
       error:
         "Email verification is temporarily unavailable because email delivery is not configured yet on the server.",
     };
@@ -513,6 +543,7 @@ export async function requestEmailOtp(params: {
 
   const allowedOwnerEmail = getAllowedResendTestEmail();
   if (
+    !isProductionOtpRuntime() &&
     status.isTestingSender &&
     allowedOwnerEmail &&
     normalizedEmail !== allowedOwnerEmail
@@ -524,7 +555,7 @@ export async function requestEmailOtp(params: {
       ok: false,
       httpStatus: 403,
       error:
-        "During initial testing with onboarding@resend.dev, verification emails are restricted to the verified Resend account owner email address.",
+        "During local development testing with onboarding@resend.dev, verification emails are limited to the test owner email.",
     };
   }
 
